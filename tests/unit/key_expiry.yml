@@ -1,0 +1,46 @@
+---
+# Unit test for roles/tailscale/tasks/check_expiry.yml: the decision on `tailscale status --json`.
+# No server, no commands: fixtures in, pass or fail out. Run by tests/e2e/scenarios/05-key-expiry.sh.
+- name: check_expiry decides on Self.KeyExpiry
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    stamp: "2027-05-15T10:20:30Z"
+    cases:
+      - name: KeyExpiry absent (headscale node that does not expire)
+        status: { BackendState: Running, Self: { HostName: web1 } }
+        allow: false
+        expect_fail: false
+        expect_in: []
+      - name: KeyExpiry is the zero time
+        status: { BackendState: Running, Self: { HostName: web1, KeyExpiry: "0001-01-01T00:00:00Z" } }
+        allow: false
+        expect_fail: false
+        expect_in: []
+      - name: KeyExpiry is empty
+        status: { BackendState: Running, Self: { HostName: web1, KeyExpiry: "" } }
+        allow: false
+        expect_fail: false
+        expect_in: []
+      - name: KeyExpiry is a real timestamp
+        status: { BackendState: Running, Self: { HostName: web1, KeyExpiry: "2027-05-15T10:20:30Z" } }
+        allow: false
+        expect_fail: true
+        expect_in:
+          - "2027-05-15T10:20:30Z"
+          - tailscale_allow_key_expiry
+          - provider console
+          - single-use
+      - name: a real timestamp with tailscale_allow_key_expiry accepted
+        status: { BackendState: Running, Self: { HostName: web1, KeyExpiry: "2027-05-15T10:20:30Z" } }
+        allow: true
+        expect_fail: false
+        expect_in: []
+  tasks:
+    - name: Run every case
+      ansible.builtin.include_tasks: key_expiry_case.yml
+      loop: "{{ cases }}"
+      loop_control:
+        loop_var: case
+        label: "{{ case.name }}"

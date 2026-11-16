@@ -20,8 +20,12 @@ services:
     image: headscale/headscale:v0.29.7
     container_name: harden-e2e-headscale
     command: ["serve"]
+    environment:
+      # Unset = never expire. e2e_node_expiry recreates the container with a value.
+      HEADSCALE_NODE_EXPIRY: ${E2E_NODE_EXPIRY:-0}
     volumes:
       - ./headscale/config.yaml:/etc/headscale/config.yaml:ro
+      - ./headscale/policies:/policies:ro
       - headscale-data:/var/lib/headscale
     healthcheck:
       test: ["CMD", "headscale", "health"]

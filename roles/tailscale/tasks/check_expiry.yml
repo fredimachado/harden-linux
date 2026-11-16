@@ -1,0 +1,18 @@
+---
+# Decides on the parsed `tailscale status --json` in `tailscale_status`; runs no commands.
+# Tailscale SaaS gives an untagged node a key that expires (180 days by default). With public SSH
+# closed, an expired key would leave the provider's console as the only way in.
+# Headscale leaves KeyExpiry out for a node that does not expire; a zero time means the same.
+- name: Refuse a node key that expires
+  vars:
+    tailscale_key_expiry: "{{ tailscale_status.Self.KeyExpiry | default('') }}"
+    tailscale_key_expires: "{{ tailscale_key_expiry not in ['', '0001-01-01T00:00:00Z'] }}"
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }}: the Tailscale node key expires at {{ tailscale_key_expiry }}.
+      Once public SSH is closed, an expired key leaves only the provider console as a way in.
+      Join with a tagged, single-use auth key (tagged nodes do not expire), or disable key expiry for
+      this machine in the Tailscale admin console, and run again.
+      To accept the risk and re-authenticate before that date, set tailscale_allow_key_expiry: true
+      for this host in the inventory.
+  when: tailscale_key_expires | bool and not (tailscale_allow_key_expiry | bool)

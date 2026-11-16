@@ -30,4 +30,25 @@
         tasks_from: python
     - name: Gather facts
       ansible.builtin.setup:
-    # Stage 1 continues here (admin user, Tailscale), then the gate, stage 2 and stage 3.
+    - name: Create the admin user
+      ansible.builtin.import_role:
+        name: admin_user
+    - name: Put the server on the tailnet
+      ansible.builtin.import_role:
+        name: tailscale
+
+# From the control machine, over the tailnet, as the admin. Runs on every run, first or later:
+# tailnet_address is set by the tailscale role (first run) or passed with -e (later runs).
+# become is off: the gate proves a login, not sudo.
+- name: "The gate: prove the tailnet path"
+  hosts: all
+  gather_facts: false
+  become: false
+  tags: [gate]
+  vars:
+    ansible_host: "{{ tailnet_address }}"
+    ansible_user: "{{ admin_username }}"
+  roles:
+    - tailnet_gate
+
+# Stage 2 (lock down) and stage 3 (verify) follow here.

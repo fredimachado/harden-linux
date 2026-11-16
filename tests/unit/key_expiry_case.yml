@@ -1,0 +1,28 @@
+---
+- name: Run check_expiry on the fixture
+  block:
+    - name: Include check_expiry.yml
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../roles/tailscale/tasks/check_expiry.yml"
+      vars:
+        tailscale_status: "{{ case.status }}"
+        tailscale_allow_key_expiry: "{{ case.allow }}"
+    - name: Remember that it passed
+      ansible.builtin.set_fact:
+        outcome: { failed: false, msg: "" }
+  rescue:
+    - name: Remember that it failed
+      ansible.builtin.set_fact:
+        outcome: { failed: true, msg: "{{ ansible_failed_result.msg | default('') }}" }
+
+- name: "Check the outcome: {{ case.name }}"
+  ansible.builtin.assert:
+    that: outcome.failed == case.expect_fail
+    fail_msg: "{{ case.name }}: expected failed={{ case.expect_fail }}, got failed={{ outcome.failed }} ({{ outcome.msg }})"
+    success_msg: "{{ case.name }}: failed={{ outcome.failed }}, as expected"
+
+- name: "Check the message mentions what the user needs: {{ case.name }}"
+  ansible.builtin.assert:
+    that: item in outcome.msg
+    fail_msg: "{{ case.name }}: the failure message lacks '{{ item }}'. Message: {{ outcome.msg }}"
+    quiet: true
+  loop: "{{ case.expect_in }}"

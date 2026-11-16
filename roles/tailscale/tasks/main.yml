@@ -1,0 +1,111 @@
+---
+# Installs Tailscale from the official apt repository, joins the tailnet, records the address
+# (on the server and on the control machine), and refuses a node key that expires.
+
+- name: Install Tailscale
+  ansible.builtin.import_tasks: install.yml
+
+- name: Read the Tailscale status
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_status_raw
+  changed_when: false
+  failed_when: false
+
+- name: Work out whether the server is on the tailnet
+  ansible.builtin.set_fact:
+    tailscale_joined: >-
+      {{ (tailscale_status_raw.stdout | trim).startswith('{')
+         and (tailscale_status_raw.stdout | from_json).BackendState | default('') == 'Running' }}
+
+- name: Refuse to continue without a way to join
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} is not on the tailnet yet and no Tailscale auth key was given.
+      Set TS_AUTHKEY to an auth key and run again (or run from a terminal to be asked for it).
+      Create the key in the Tailscale admin console; a tagged, single-use key is the right kind:
+      it works once, and tagged nodes do not expire.
+  when: not tailscale_joined | bool and (tailscale_auth_key | default('') | length) == 0
+
+- name: Join the tailnet
+  when: not tailscale_joined | bool
+  block:
+    - name: Stage the auth key
+      ansible.builtin.copy:
+        dest: "/run/{{ managed_prefix }}-tailscale-authkey"
+        content: "{{ tailscale_auth_key | trim }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    # The key is read from the staged file: it never appears in an argument list or in task output.
+    - name: Run tailscale up
+      ansible.builtin.command:
+        argv: >-
+          {{ ['tailscale', 'up',
+              '--auth-key=file:/run/' ~ managed_prefix ~ '-tailscale-authkey',
+              '--hostname=' ~ inventory_hostname,
+              '--accept-dns=' ~ (tailscale_accept_dns | bool | lower),
+              '--accept-routes=false']
+             + (['--login-server=' ~ tailscale_login_server] if (tailscale_login_server | length) > 0 else []) }}
+      changed_when: true
+  always:
+    - name: Remove the staged auth key
+      ansible.builtin.file:
+        path: "/run/{{ managed_prefix }}-tailscale-authkey"
+        state: absent
+
+- name: Wait for the tailnet IPv4 address
+  ansible.builtin.command: tailscale ip -4
+  register: tailscale_ip4
+  retries: 30
+  delay: 2
+  until: tailscale_ip4.rc == 0 and (tailscale_ip4.stdout | trim | length) > 0
+  changed_when: false
+
+- name: Remember the tailnet address
+  ansible.builtin.set_fact:
+    tailnet_address: "{{ tailscale_ip4.stdout | trim }}"
+
+- name: Create the state directory on the server
+  ansible.builtin.file:
+    path: "{{ managed_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Record the tailnet address on the server
+  ansible.builtin.copy:
+    dest: "{{ managed_state_dir }}/tailnet-ipv4"
+    content: "{{ tailnet_address }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+# Written before the expiry check, so that a rerun after fixing the key can find the node.
+- name: Create the state directory on this machine
+  ansible.builtin.file:
+    path: "{{ harden_state_dir }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+
+- name: Record the tailnet address on this machine
+  ansible.builtin.copy:
+    dest: "{{ harden_state_dir }}/{{ inventory_hostname }}.json"
+    content: "{{ {'tailnet_ipv4': tailnet_address} | to_nice_json }}\n"
+    mode: "0644"
+  delegate_to: localhost
+  become: false
+
+- name: Read the Tailscale status again
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_status_final
+  changed_when: false
+
+- name: Refuse a node key that expires
+  ansible.builtin.include_tasks: check_expiry.yml
+  vars:
+    tailscale_status: "{{ tailscale_status_final.stdout | from_json }}"

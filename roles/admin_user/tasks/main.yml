@@ -1,0 +1,33 @@
+---
+# The admin account: user, console (break-glass) password, sudo, authorized key.
+# Does not touch sshd; that is the lockdown's job, after the gate has proved this account works.
+- name: Create the admin user
+  vars:
+    admin_user_has_password: "{{ (admin_password_hash | default('')) | length > 0 }}"
+  ansible.builtin.user:
+    name: "{{ admin_username }}"
+    shell: /bin/bash
+    groups: sudo
+    append: true
+    create_home: true
+    state: present
+    # Without a hash the password field is left alone: a new account stays locked for console login,
+    # an existing one keeps whatever it has.
+    password: "{{ admin_password_hash if admin_user_has_password | bool else omit }}"
+    update_password: "{{ 'always' if admin_user_has_password | bool else omit }}"
+
+- name: Allow the admin passwordless sudo
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/{{ managed_prefix }}-{{ admin_username }}"
+    content: "{{ admin_username }} ALL=(ALL) NOPASSWD:ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Install the admin's public key
+  ansible.posix.authorized_key:
+    user: "{{ admin_username }}"
+    key: "{{ admin_ssh_public_key | trim }}"
+    state: present
+    exclusive: false

@@ -1,0 +1,43 @@
+---
+# The gate: prove, from this machine, a NEW key-only SSH login as the admin over the tailnet.
+# The play connects to the tailnet address as the admin (see site.yml). Connections are never
+# multiplexed (ansible.cfg), so the ping below is a brand-new login.
+- name: Prove the tailnet path
+  block:
+    - name: Wait for SSH on the tailnet address
+      ansible.builtin.wait_for:
+        host: "{{ tailnet_address }}"
+        port: 22
+        timeout: "{{ tailnet_gate_timeout | int }}"
+      delegate_to: localhost
+      become: false
+
+    # Public key only: the password given for stage 1 (--connection-password-file) must not be able to
+    # satisfy this login, or the gate would prove nothing about the key.
+    # An unreachable host is not a failure to a block/rescue, hence ignore_unreachable and the check.
+    - name: Log in as the admin with the key
+      ansible.builtin.ping:
+      register: tailnet_gate_login
+      ignore_unreachable: true
+      vars:
+        ansible_password: ""
+        ansible_ssh_pass: ""
+        ansible_ssh_extra_args: >-
+          -o PreferredAuthentications=publickey -o PasswordAuthentication=no
+          -o KbdInteractiveAuthentication=no
+
+    - name: Check the login worked
+      ansible.builtin.fail:
+        msg: "{{ tailnet_gate_login.msg | default('the login failed') }}"
+      when: tailnet_gate_login is unreachable
+  rescue:
+    - name: The tailnet path could not be proven
+      ansible.builtin.fail:
+        msg: >-
+          The tailnet path to {{ admin_username }}@{{ tailnet_address }} could not be proven
+          ({{ ansible_failed_result.msg | default('no detail') }}).
+          The public door has NOT been touched: nothing was locked down, and the server is reachable
+          the way it was before. Likely causes: this machine is not on the tailnet; the tailnet's
+          access rules do not let it reach the server; the new node is waiting for device approval
+          in the tailnet's admin console; the admin private key (--admin-key) does not match
+          admin_ssh_public_key in the inventory.

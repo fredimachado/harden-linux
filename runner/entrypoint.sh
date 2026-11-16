@@ -4,6 +4,13 @@
 #
 #   harden-entrypoint <host> [--password] [--tailnet-address IP] [-- <extra ansible-playbook args>]
 #
+# Secrets of a first run (environment variable, else a silent prompt on a terminal):
+#   HARDEN_SSH_PASSWORD     password for the bootstrap user (--password)
+#   TS_AUTHKEY              Tailscale auth key; empty is fine when the server is already on the tailnet
+#   HARDEN_ADMIN_PASSWORD   console (break-glass) password of the admin account; empty = leave it alone
+# The auth key and the password's SHA-512 hash reach Ansible as plain variables through one 0600 vars
+# file on the tmpfs; the clear-text password never does.
+#
 # Private keys arrive as /keys/bootstrap and /keys/admin (read-only mounts, optional). They are
 # used only through an ssh-agent; no key path is ever handed to Ansible.
 set -euo pipefail
@@ -140,12 +147,46 @@ the server is down. Fix that, or give --password or --key to run stage 1 again o
     unset password HARDEN_SSH_PASSWORD
     args+=(--connection-password-file "$secrets/ssh-password" --become-password-file "$secrets/ssh-password")
   fi
+
+  # Tailscale auth key and admin console password. Both may be empty.
+  auth_key="${TS_AUTHKEY:-}"
+  if [ -z "$auth_key" ] && [ -t 0 ]; then
+    read -rsp "Tailscale auth key (leave empty if the server is already on the tailnet): " auth_key
+    echo >&2
+  fi
+  admin_password="${HARDEN_ADMIN_PASSWORD:-}"
+  if [ -z "$admin_password" ] && [ -t 0 ]; then
+    read -rsp "Console password for the admin account (leave empty to keep what it has): " admin_password
+    echo >&2
+    if [ -n "$admin_password" ]; then
+      read -rsp "Same password again: " admin_password_again
+      echo >&2
+      [ "$admin_password" = "$admin_password_again" ] || die "the two passwords differ"
+    fi
+  fi
+  admin_password_hash=""
+  if [ -n "$admin_password" ]; then
+    admin_password_hash="$(printf '%s' "$admin_password" | openssl passwd -6 -stdin)" ||
+      die "could not hash the admin password"
+  fi
+  # Keys are present only when non-empty.
+  (umask 077 && python3 -I -c '
+import json, sys
+vars_ = {"tailscale_auth_key": sys.argv[1], "admin_password_hash": sys.argv[2]}
+print(json.dumps({k: v for k, v in vars_.items() if v}))
+' "$auth_key" "$admin_password_hash" >"$secrets/secret-vars.json")
+  args+=(-e "@$secrets/secret-vars.json")
+  unset auth_key admin_password admin_password_again admin_password_hash
 fi
+
+# Nothing below needs the environment's secrets, and Ansible's children should not inherit them.
+unset TS_AUTHKEY HARDEN_ADMIN_PASSWORD HARDEN_SSH_PASSWORD
 
 # --- run ---------------------------------------------------------------------------------------
 mkdir -p "$state"
-# Fresh connections only: no ControlMaster, so a broken login can never hide behind a live session.
-export ANSIBLE_SSH_ARGS="-o UserKnownHostsFile=$state/known_hosts -o StrictHostKeyChecking=accept-new -o ControlMaster=no -o ControlPath=none"
+# Host keys live in the state dir. Fresh connections (no ControlMaster) are ansible.cfg's ssh_args;
+# Ansible appends these to them.
+export ANSIBLE_SSH_COMMON_ARGS="-o UserKnownHostsFile=$state/known_hosts -o StrictHostKeyChecking=accept-new"
 
 # One place that builds -e values, so paths with spaces survive.
 extra_vars() { python3 -I -c 'import json, sys; print(json.dumps(dict(zip(sys.argv[1::2], sys.argv[2::2]))))' "$@"; }

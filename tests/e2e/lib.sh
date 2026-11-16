@@ -138,17 +138,25 @@ _e2e_join_tsclient() {
   _e2e_tsclient_joined || fail "tsclient did not join the tailnet"
 }
 
-# Build the runner image, bring the stack up, create the headscale user, join tsclient. Idempotent.
-e2e_up() {
+e2e_build_runner() {
   _e2e_log "building runner image"
   (cd "$E2E_REPO" && docker build -q -f runner/Dockerfile -t "$E2E_RUNNER_IMAGE" .) >/dev/null ||
     fail "runner image build failed"
+}
+
+# Build the runner image, bring the stack up, create the headscale user, join tsclient. Idempotent.
+e2e_up() {
+  e2e_build_runner
   mkdir -p "$E2E_WORK"
   _e2e_log "starting stack"
-  _e2e_compose_quiet up -d --build || fail "docker compose up failed"
+  # E2E_NODE_EXPIRY=0 pins the default: a headscale left at another expiry by an earlier scenario
+  # is recreated with 0 (compose notices the changed environment).
+  E2E_NODE_EXPIRY=0 _e2e_compose_quiet up -d --build || fail "docker compose up failed"
   _e2e_wait_headscale
   _e2e_ensure_headscale_user
   _e2e_join_tsclient
+  _e2e_wait_control_online
+  _e2e_set_policy allow-all
 }
 
 e2e_down() {
@@ -202,6 +210,46 @@ e2e_reset_target() {
 }
 
 # --- tailnet -----------------------------------------------------------------------------------
+
+# Wait until headscale sees the tsclient ("control") node connected, e.g. after a headscale restart.
+_e2e_wait_control_online() {
+  local i
+  for i in $(seq 1 60); do
+    [ "$(_e2e_hs nodes list -o json 2>/dev/null | _e2e_py '
+import json, sys
+print(next((n.get("online", False) for n in json.load(sys.stdin) or [] if n.get("given_name") == "control"), False))
+' 2>/dev/null)" = True ] && return 0
+    sleep 1
+  done
+  fail "tsclient (control) did not reconnect to headscale"
+}
+
+# Load tests/e2e/headscale/policies/<name>.json as the tailnet access policy (policy.mode: database).
+_e2e_set_policy() {
+  _e2e_hs policy set -f "/policies/$1.json" >/dev/null || fail "could not set the $1 tailnet policy"
+}
+
+# Tailnet access rules that stop every node, the control machine included, from reaching the target.
+e2e_block_control_machine() { _e2e_set_policy block-all; }
+
+# Back to allow-all. When the target is on the tailnet, waits until the control machine reaches it again.
+e2e_unblock_control_machine() {
+  local ip
+  _e2e_set_policy allow-all
+  if ip="$(e2e_target_tailnet_ip 2>/dev/null)"; then
+    e2e_client_can_connect "$ip" 22 30 || fail "control machine cannot reach $ip:22 after unblocking"
+  fi
+}
+
+# Nodes registered from now on get a key that expires after <duration> (e.g. 180d); 0 = never.
+# headscale reads node.expiry at start only, so this recreates the headscale container (state
+# volume kept). e2e_up always puts it back to 0.
+e2e_node_expiry() {
+  [ $# -eq 1 ] || fail "usage: e2e_node_expiry <duration|0>"
+  E2E_NODE_EXPIRY="$1" _e2e_compose_quiet up -d --no-deps headscale || fail "could not recreate headscale"
+  _e2e_wait_headscale
+  _e2e_wait_control_online
+}
 
 # A fresh single-use pre-auth key for user e2e, on stdout and nothing else.
 e2e_authkey() {
@@ -342,14 +390,39 @@ assert_public_ssh_closed() {
   esac
 }
 
-# Fresh connection over the tailnet, key only. key is the host path printed by e2e_keypair.
+# Run a command on the target over the tailnet, key only, on a fresh connection, as <user>.
+# key is the host path printed by e2e_keypair. Prints the command's output; non-zero if ssh fails.
+e2e_tailnet_ssh() {
+  local user="$1" key="$2" ip
+  shift 2
+  ip="$(e2e_target_tailnet_ip)" || return 255
+  e2e_client sh -c '
+    install -m 0600 "$1" /tmp/id && key="$1" user="$2" ip="$3" && shift 3 &&
+    exec ssh -i /tmp/id -o BatchMode=yes -o IdentitiesOnly=yes       -o PasswordAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null       -o LogLevel=ERROR -o ControlPath=none -o ConnectTimeout=10 "$user@$ip" "$@"
+  ' _ "$(_e2e_client_path "$key")" "$user" "$ip" "$@"
+}
+
+# Fresh connection over the tailnet, key only, as <user>.
 assert_tailnet_ssh_works() {
-  local user="$1" key="$2" ip out
-  ip="$(e2e_target_tailnet_ip)" || fail "target is not on the tailnet"
-  out="$(e2e_client sh -c '
-    install -m 0600 "$1" /tmp/id && exec ssh -i /tmp/id -o BatchMode=yes -o IdentitiesOnly=yes \
-      -o PasswordAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      -o LogLevel=ERROR -o ControlPath=none -o ConnectTimeout=10 "$2@$3" true
-  ' _ "$(_e2e_client_path "$key")" "$user" "$ip" 2>&1)" ||
-    fail "ssh over the tailnet as $user@$ip failed: $out"
+  local user="$1" key="$2" out
+  e2e_target_tailnet_ip >/dev/null || fail "target is not on the tailnet"
+  out="$(e2e_tailnet_ssh "$user" "$key" true 2>&1)" ||
+    fail "ssh over the tailnet as $user failed: $out"
+}
+
+# --- running the launcher in a scenario ---------------------------------------------------------
+
+out="" rc=0
+# harden <args...>: run the launcher, keep its output in $out and its exit status in $rc.
+harden() {
+  rc=0
+  out="$(e2e_harden "$@" 2>&1)" || rc=$?
+}
+refused() { # <what> <expected text>: the last run failed and said <text>
+  [ "$rc" -ne 0 ] || { echo "$out"; fail "$1: expected a non-zero exit, got 0"; }
+  grep -qF -- "$2" <<<"$out" || { echo "$out"; fail "$1: output lacks '$2'"; }
+}
+succeeded() { # <what>: the last run exited 0 and Ansible reported no failures
+  [ "$rc" -eq 0 ] || { echo "$out"; fail "$1: exit $rc"; }
+  grep -qF 'unreachable=0' <<<"$out" && grep -qF 'failed=0' <<<"$out" || { echo "$out"; fail "$1: no clean recap"; }
 }

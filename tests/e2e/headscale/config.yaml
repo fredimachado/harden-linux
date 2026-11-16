@@ -33,7 +33,9 @@ derp:
 
 disable_check_updates: true
 
-# 0 = nodes registered without a client-requested expiry never expire.
+# 0 = nodes registered without a client-requested expiry never expire. The harness overrides this
+# at run time through HEADSCALE_NODE_EXPIRY (see e2e_node_expiry in lib.sh); headscale reads the
+# value at start only, so changing it means recreating the container.
 node:
   expiry: 0
 
@@ -47,9 +49,10 @@ log:
   level: info
   format: text
 
+# The policy lives in the database so the harness can switch it at run time with
+# `headscale policy set` (see e2e_block_control_machine in lib.sh); mode "file" needs a reload.
 policy:
-  mode: file
-  path: ""
+  mode: database
 
 # All DNS fields empty: headscale pushes no DNS config, so clients leave /etc/resolv.conf alone.
 dns:

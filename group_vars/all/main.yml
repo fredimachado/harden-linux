@@ -13,3 +13,19 @@ public_ports: []
 
 # Tailscale control server. Empty = Tailscale's own; set it for Headscale.
 tailscale_login_server: ""
+
+# Control-machine directory for per-host state (<host>.json holds the tailnet address). The launcher
+# overrides it with -e.
+harden_state_dir: "{{ playbook_dir }}/.state"
+
+# true = accept a node key that expires (you will have to re-authenticate it before it does).
+tailscale_allow_key_expiry: false
+# Let Tailscale manage the server's DNS. Off: the server keeps its own resolver.
+tailscale_accept_dns: false
+
+# Seconds the gate waits for port 22 on the tailnet address.
+tailnet_gate_timeout: 60
+
+# Secrets arrive as plain variables, never read by a role from the environment or a vault by name:
+#   tailscale_auth_key    auth key for the first join (empty/undefined = server is already on the tailnet)
+#   admin_password_hash   SHA-512 crypt hash of the admin's console password (empty/undefined = leave it)
