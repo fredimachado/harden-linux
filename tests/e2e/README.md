@@ -27,6 +27,24 @@ use the `e2e_*` helpers and `assert_*` checks. `e2e_down` removes the stack, its
 `.work/` (generated keys and state; gitignored). `00-harness` proves the harness itself: systemd,
 the runner image, a tailnet join, tailnet SSH, a ufw lockdown and a systemd-timer rollback.
 
+### Driving the real launcher
+
+`e2e_harden <canonical args>` runs `harden.sh` from the repo root against the harness (the launcher
+container joins tsclient's network namespace through `HARDEN_DOCKER_ARGS`), so scenarios test the
+command a user types. Arguments are harden.sh's: `target [--password] [--key P] [--admin-key P]
+[--tailnet-address IP] [-- extra]`. Output and exit status are the launcher's; secrets such as
+`HARDEN_SSH_PASSWORD` come from the caller's environment. Unless a test passes `--admin-key`, the
+harness's own admin key is used (never the developer's `~/.ssh/id_ed25519`).
+
+- `E2E_LAUNCHER=ps1 bash tests/e2e/run.sh 10-launcher` runs the same scenario through `harden.ps1`
+  under `pwsh` (arguments are translated to `-Password`, `-Key`, ...).
+- `e2e_write_inventory [key=value ...]` writes `.work/inventory/hosts.yml` with the host `target`
+  (public address, `root`, admin `deploy`, the harness admin public key, Headscale login server);
+  `key=value` overrides or adds keys (a value starting with `[` is raw YAML, else a string).
+  The launcher is pointed at it with `HARDEN_INVENTORY`, and at `.work/state` with `HARDEN_STATE_DIR`.
+- `e2e_reset_target [base_image]` also takes a base image (default `ubuntu:24.04`, one image tag per
+  base) and wipes `.work/state`, since a fresh server has no launcher state and new host keys.
+
 Scenarios must not read from stdin: `e2e_target` and `e2e_client` run `docker ... -i`, which would
 swallow the caller's stdin (for example inside a `while read` loop).
 

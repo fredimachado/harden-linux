@@ -56,7 +56,7 @@ services:
       context: ./target
       args:
         BASE_IMAGE: ${E2E_TARGET_BASE_IMAGE:-ubuntu:24.04}
-    image: harden-e2e-target:local
+    image: harden-e2e-target:${E2E_TARGET_TAG:-ubuntu-24.04}
     container_name: harden-e2e-target
     hostname: target
     privileged: true

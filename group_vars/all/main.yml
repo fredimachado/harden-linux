@@ -1,0 +1,15 @@
+---
+# Defaults for every host. Nothing personal belongs here: per-host values live in inventory/hosts.yml.
+
+# Prefix of every file, marker and comment the roles write on the server.
+managed_prefix: harden-linux
+managed_state_dir: "/var/lib/{{ managed_prefix }}"
+
+# The account used for the first contact (stage 1). A sudo-capable user such as "ubuntu" also works.
+bootstrap_user: root
+
+# Ports left open to the public internet after the lockdown, e.g. ["80/tcp", "443/tcp"].
+public_ports: []
+
+# Tailscale control server. Empty = Tailscale's own; set it for Headscale.
+tailscale_login_server: ""

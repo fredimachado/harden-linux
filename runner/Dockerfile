@@ -11,4 +11,8 @@ ENV ANSIBLE_COLLECTIONS_PATH=/usr/share/ansible/collections
 COPY requirements.yml /tmp/collections.yml
 RUN ansible-galaxy collection install -r /tmp/collections.yml -p /usr/share/ansible/collections
 
+# No ENTRYPOINT: the e2e harness runs other commands in this image.
+COPY runner/entrypoint.sh /usr/local/bin/harden-entrypoint
+RUN chmod 0755 /usr/local/bin/harden-entrypoint
+
 WORKDIR /work

@@ -1,0 +1,33 @@
+---
+- name: Validate inventory
+  hosts: all
+  connection: local # never touches the server
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Validate the inventory values
+      ansible.builtin.import_role:
+        name: preflight
+        tasks_from: validate
+
+- name: "Stage 1: open the second door (over the public address)"
+  hosts: all
+  gather_facts: false
+  become: true
+  tags: [stage1]
+  vars:
+    ansible_host: "{{ public_address }}"
+    ansible_user: "{{ bootstrap_user }}"
+  tasks:
+    # Distribution first, without Python: nothing on the server changes if it is unsupported.
+    - name: Check the distribution is supported
+      ansible.builtin.import_role:
+        name: preflight
+        tasks_from: distribution
+    - name: Make sure Python is there
+      ansible.builtin.import_role:
+        name: preflight
+        tasks_from: python
+    - name: Gather facts
+      ansible.builtin.setup:
+    # Stage 1 continues here (admin user, Tailscale), then the gate, stage 2 and stage 3.

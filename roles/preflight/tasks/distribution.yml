@@ -1,0 +1,23 @@
+---
+# Fails early, before anything on the server is changed, on a distribution the roles were not written for.
+# Reads /etc/os-release with raw: an old release may ship a Python that Ansible cannot use, so this must
+# not depend on gathered facts.
+- name: Read the distribution from /etc/os-release
+  ansible.builtin.raw: . /etc/os-release && printf '%s %s\n' "$ID" "$VERSION_ID"
+  register: preflight_os_release
+  changed_when: false
+  failed_when: false
+
+- name: Check the distribution is supported
+  vars:
+    preflight_detected: "{{ (preflight_os_release.stdout | default('') | trim).split(' ') }}"
+    preflight_detected_name: "{{ preflight_detected[0] | capitalize }}"
+    preflight_detected_version: "{{ preflight_detected[1] | default('unknown') }}"
+  ansible.builtin.assert:
+    that:
+      - preflight_os_release.rc == 0
+      - preflight_detected_version in preflight_supported_distributions.get(preflight_detected_name, [])
+    fail_msg: >-
+      {{ inventory_hostname }}: unsupported distribution {{ preflight_detected_name }} {{ preflight_detected_version }}.
+      Supported: {% for name, versions in preflight_supported_distributions.items() %}{{ name }} {{ versions | join(', ') }}{{ '' if loop.last else '; ' }}{% endfor %}.
+    quiet: true

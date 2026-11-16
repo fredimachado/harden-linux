@@ -1,0 +1,6 @@
+---
+# The one place that says which distributions are supported: name -> versions.
+preflight_supported_distributions:
+  Ubuntu:
+    - "22.04"
+    - "24.04"

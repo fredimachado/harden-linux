@@ -1,0 +1,15 @@
+---
+# Copy to inventory/hosts.yml (gitignored) and edit. The host name below is what you pass to the launcher.
+all:
+  hosts:
+    web1:
+      # Address of the server on the public internet, used for the first run only.
+      public_address: 203.0.113.10
+      # Account for the first contact: root, or a sudo-capable user such as "ubuntu".
+      bootstrap_user: root
+      # Admin account that is created and used from then on. Not "root".
+      admin_username: deploy
+      # Public key of that admin (the private half is --admin-key, default ~/.ssh/id_ed25519).
+      admin_ssh_public_key: "ssh-ed25519 AAAA... you@laptop"
+      # Ports left open to the public after the lockdown, e.g. ["80/tcp", "443/tcp"]. Empty = nothing public.
+      public_ports: []

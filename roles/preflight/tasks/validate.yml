@@ -1,0 +1,65 @@
+---
+# Checks the inventory values for this host. Runs on the control machine; never contacts the server.
+- name: Check public_address
+  ansible.builtin.assert:
+    that:
+      - public_address is defined
+      - public_address is string
+      - public_address | trim | length > 0
+    fail_msg: "{{ inventory_hostname }}: public_address must be set in the inventory (the server's public IP or DNS name)."
+    quiet: true
+
+- name: Check bootstrap_user
+  ansible.builtin.assert:
+    that:
+      - bootstrap_user is defined
+      - bootstrap_user is string
+      - bootstrap_user | trim | length > 0
+    fail_msg: "{{ inventory_hostname }}: bootstrap_user must not be empty (the account used for the first contact, e.g. root)."
+    quiet: true
+
+- name: Check admin_username
+  ansible.builtin.assert:
+    that:
+      - admin_username is defined
+      - admin_username is string
+      - admin_username is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - admin_username != 'root'
+    fail_msg: >-
+      {{ inventory_hostname }}: admin_username must be a valid Unix user name (lowercase letters, digits, '_' and '-',
+      at most 32 characters, not starting with a digit) and must not be root.
+    quiet: true
+
+- name: Check admin_ssh_public_key
+  ansible.builtin.assert:
+    that:
+      - admin_ssh_public_key is defined
+      - admin_ssh_public_key is string
+      - >-
+        admin_ssh_public_key | trim is match(
+        '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]{50,}={0,3}( [^\r\n]*)?$')
+    fail_msg: >-
+      {{ inventory_hostname }}: admin_ssh_public_key must be a full public key line such as
+      'ssh-ed25519 AAAAC3Nz... you@laptop' (the contents of your .pub file). The example placeholder 'AAAA...' is not a key.
+    quiet: true
+
+- name: Check public_ports
+  ansible.builtin.assert:
+    that:
+      - public_ports is defined
+      - public_ports is sequence
+      - public_ports is not string
+      - public_ports is not mapping
+    fail_msg: "{{ inventory_hostname }}: public_ports must be a list such as [\"80/tcp\", \"443/tcp\"]."
+    quiet: true
+
+- name: Check each entry of public_ports
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match('^[0-9]{1,5}/(tcp|udp)$')
+      - (item.split('/')[0] | int) >= 1
+      - (item.split('/')[0] | int) <= 65535
+    fail_msg: "{{ inventory_hostname }}: public_ports entry '{{ item }}' is not a port such as \"443/tcp\" (1-65535, tcp or udp)."
+    quiet: true
+  loop: "{{ public_ports }}"

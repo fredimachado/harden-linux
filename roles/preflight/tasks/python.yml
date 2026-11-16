@@ -1,0 +1,11 @@
+---
+# Ansible modules need Python on the server; a bare image may lack it. Uses raw, so it works without.
+- name: Look for python3 on the server
+  ansible.builtin.raw: command -v python3
+  register: preflight_python
+  changed_when: false
+  failed_when: false
+
+- name: Install python3 (apt)
+  ansible.builtin.raw: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3
+  when: preflight_python.rc != 0

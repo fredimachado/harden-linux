@@ -183,11 +183,16 @@ _e2e_public_ssh_password() {
 }
 
 # Throw the server away and get a fresh one: new container (new host keys, pristine filesystem),
-# node removed from headscale, sshd answering.
+# node removed from headscale, launcher state wiped, sshd answering.
+# Optional $1 = base image (default ubuntu:24.04); each base gets its own image tag.
 e2e_reset_target() {
-  _e2e_log "resetting target"
+  local base="${1:-ubuntu:24.04}" tag
+  tag="$(printf '%s' "$base" | tr -c 'A-Za-z0-9_.' '-')"
+  _e2e_log "resetting target ($base)"
   _e2e_delete_target_nodes
-  _e2e_compose_quiet up -d --force-recreate --no-deps target || fail "could not recreate target"
+  e2e_client rm -rf /e2e/state
+  E2E_TARGET_BASE_IMAGE="$base" E2E_TARGET_TAG="$tag" \
+    _e2e_compose_quiet up -d --build --force-recreate --no-deps target || fail "could not recreate target"
   local i
   for i in $(seq 1 90); do
     _e2e_public_ssh_password true >/dev/null 2>&1 && return 0
@@ -249,6 +254,73 @@ e2e_install_bootstrap_key() {
     chmod 0600 "$home/.ssh/authorized_keys"
     chown "$1:$group" "$home/.ssh/authorized_keys"
   ' _ "$user" <"$pubfile"
+}
+
+# --- the launcher ------------------------------------------------------------------------------
+
+# Write $E2E_WORK/inventory/hosts.yml with one host, "target". key=value arguments override or add
+# keys; a value starting with "[" is written as raw YAML, anything else as a quoted string.
+e2e_write_inventory() {
+  local admin_pub
+  admin_pub="$(cat "$(e2e_keypair admin).pub")"
+  mkdir -p "$E2E_WORK/inventory"
+  _e2e_py '
+import json, sys
+vars_ = {
+    "public_address": "172.31.250.10",
+    "bootstrap_user": "root",
+    "admin_username": "deploy",
+    "admin_ssh_public_key": sys.argv[1],
+    "public_ports": "[]",
+    "tailscale_login_server": "http://172.31.250.2:8080",
+}
+for pair in sys.argv[2:]:
+    key, _, value = pair.partition("=")
+    vars_[key] = value
+print("all:\n  hosts:\n    target:")
+for key, value in vars_.items():
+    print("      %s: %s" % (key, value if value.startswith("[") else json.dumps(value)))
+' "$admin_pub" "$@" >"$E2E_WORK/inventory/hosts.yml"
+}
+
+# Docker-friendly absolute path of an existing file.
+_e2e_native_file() { printf '%s/%s' "$(_e2e_native "$(dirname "$1")")" "$(basename "$1")"; }
+
+# Run the real launcher from the repo root against the harness. Arguments are harden.sh's
+# (--password, --key P, --admin-key P, --tailnet-address IP, -- extra...). With E2E_LAUNCHER=ps1
+# they are translated for harden.ps1 and run under pwsh instead. Output and exit status are the
+# launcher's. Secrets such as HARDEN_SSH_PASSWORD come from the caller's environment.
+e2e_harden() {
+  local -a cmd=()
+  # Never fall back to the developer's own ~/.ssh/id_ed25519: unless a test says otherwise, the
+  # admin key is the harness's.
+  case " $* " in
+    *" --admin-key "*) ;;
+    *) set -- "$1" --admin-key "$(e2e_keypair admin)" "${@:2}" ;;
+  esac
+  if [ "${E2E_LAUNCHER:-sh}" = ps1 ]; then
+    cmd=(pwsh -NoProfile -File harden.ps1 "$1")
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --password) cmd+=(-Password) ;;
+        --key) cmd+=(-Key "$(_e2e_native_file "$2")") && shift ;;
+        --admin-key) cmd+=(-AdminKey "$(_e2e_native_file "$2")") && shift ;;
+        --tailnet-address) cmd+=(-TailnetAddress "$2") && shift ;;
+        --) cmd+=("$@") && break ;;
+        *) cmd+=("$1") ;;
+      esac
+      shift
+    done
+  else
+    cmd=(bash ./harden.sh "$@")
+  fi
+  (
+    cd "$E2E_REPO" &&
+      export HARDEN_INVENTORY=tests/e2e/.work/inventory/hosts.yml HARDEN_STATE_DIR=tests/e2e/.work/state \
+        HARDEN_DOCKER_ARGS="--network container:$_E2E_TSCLIENT" &&
+      "${cmd[@]}"
+  )
 }
 
 # --- assertions --------------------------------------------------------------------------------
