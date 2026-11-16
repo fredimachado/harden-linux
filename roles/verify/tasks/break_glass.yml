@@ -1,0 +1,21 @@
+---
+# The way back in when SSH and the tailnet both fail is the provider's console, and that needs an
+# account with a password. Runs before the lockdown (stage 2) and again as part of verification.
+- name: Read the status of the break-glass account
+  ansible.builtin.command: "passwd -S {{ break_glass_user }}"
+  register: verify_break_glass
+  changed_when: false
+  failed_when: false
+
+- name: Check the break-glass account can log in on the console
+  ansible.builtin.assert:
+    that:
+      - verify_break_glass.rc == 0
+      - (verify_break_glass.stdout.split() | default([]))[1] | default('') == 'P'
+    fail_msg: >-
+      {{ inventory_hostname }}: the account '{{ break_glass_user }}' has no usable console password. If SSH and
+      the tailnet both fail, there is then no way back in through the provider's console. Fix it with one of:
+      set HARDEN_ADMIN_PASSWORD (or answer the prompt) on a first run; run `sudo passwd {{ break_glass_user }}`
+      on the server; or set break_glass_user: root in the inventory if the provider's root console login
+      is your break-glass. Nothing has been locked down.
+    quiet: true

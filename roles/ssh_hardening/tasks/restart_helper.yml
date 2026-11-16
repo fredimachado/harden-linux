@@ -1,0 +1,10 @@
+---
+# The one script that restarts sshd. Installed here, called by this role and by the rollback script
+# (the rollback_timer role imports this file when it arms, before the first lockdown).
+- name: Install the sshd restart script
+  ansible.builtin.template:
+    src: restart-sshd.sh.j2
+    dest: "{{ ssh_restart_script }}"
+    owner: root
+    group: root
+    mode: "0700"

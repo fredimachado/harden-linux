@@ -12,19 +12,13 @@
       delegate_to: localhost
       become: false
 
-    # Public key only: the password given for stage 1 (--connection-password-file) must not be able to
-    # satisfy this login, or the gate would prove nothing about the key.
+    # Public key only: site.yml defines the connection of this play (&tailnet_connection) so that the
+    # password given for stage 1 cannot satisfy this login, or the gate would prove nothing about the key.
     # An unreachable host is not a failure to a block/rescue, hence ignore_unreachable and the check.
     - name: Log in as the admin with the key
       ansible.builtin.ping:
       register: tailnet_gate_login
       ignore_unreachable: true
-      vars:
-        ansible_password: ""
-        ansible_ssh_pass: ""
-        ansible_ssh_extra_args: >-
-          -o PreferredAuthentications=publickey -o PasswordAuthentication=no
-          -o KbdInteractiveAuthentication=no
 
     - name: Check the login worked
       ansible.builtin.fail:

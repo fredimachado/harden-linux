@@ -40,15 +40,74 @@
 # From the control machine, over the tailnet, as the admin. Runs on every run, first or later:
 # tailnet_address is set by the tailscale role (first run) or passed with -e (later runs).
 # become is off: the gate proves a login, not sudo.
+#
+# The connection of the gate and of stages 2 and 3 is defined here, once (&tailnet_connection): the
+# tailnet address, the admin, and the key only. Neither a password nor keyboard-interactive can
+# satisfy it, so the password given for stage 1 never makes one of these logins succeed.
 - name: "The gate: prove the tailnet path"
   hosts: all
   gather_facts: false
   become: false
   tags: [gate]
-  vars:
+  vars: &tailnet_connection
     ansible_host: "{{ tailnet_address }}"
     ansible_user: "{{ admin_username }}"
+    ansible_password: ""
+    ansible_ssh_pass: ""
+    ansible_ssh_extra_args: >-
+      -o PreferredAuthentications=publickey -o PasswordAuthentication=no
+      -o KbdInteractiveAuthentication=no
   roles:
     - tailnet_gate
 
-# Stage 2 (lock down) and stage 3 (verify) follow here.
+# Everything here runs through the connection that will be the only way in afterwards, so the whole
+# stage is also a soak test of that path. Nothing is changed before every precondition has passed.
+- name: "Stage 2: lock down (over the tailnet, as the admin user)"
+  hosts: all
+  gather_facts: false # the setup task below: gathering is never skipped by tags, and must follow the gate
+  become: true
+  tags: [stage2]
+  vars: *tailnet_connection
+  tasks:
+    # 1. Preconditions. Later runs skip stage 1, so they are checked here as well.
+    - name: Check the distribution is supported
+      ansible.builtin.import_role:
+        name: preflight
+        tasks_from: distribution
+    - name: Gather facts
+      ansible.builtin.setup:
+    # A plain rerun after stage 1 refused an expiring key takes the later-run path and lands here.
+    - name: Refuse a node key that expires
+      ansible.builtin.import_role:
+        name: tailscale
+        tasks_from: expiry
+    - name: Check the break-glass account exists
+      ansible.builtin.import_role:
+        name: verify
+        tasks_from: break_glass
+    # 2. The safety net, then the lockdown.
+    - name: Arm the rollback timer
+      ansible.builtin.import_role:
+        name: rollback_timer
+    - name: Harden SSH
+      ansible.builtin.import_role:
+        name: ssh_hardening
+    - name: Close the firewall
+      ansible.builtin.import_role:
+        name: ufw
+
+# Any failure here fails the play, so the confirmation never runs and the rollback timer stays armed.
+- name: "Stage 3: verify and confirm"
+  hosts: all
+  gather_facts: false
+  become: true
+  tags: [stage3]
+  vars: *tailnet_connection
+  tasks:
+    - name: Verify the lockdown
+      ansible.builtin.import_role:
+        name: verify
+    - name: Cancel the rollback timer and confirm
+      ansible.builtin.import_role:
+        name: rollback_timer
+        tasks_from: confirm

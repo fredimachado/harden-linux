@@ -1,0 +1,52 @@
+---
+# Arms a timed rollback before the first lockdown: if stage 3 does not cancel it in time, the server
+# goes back to its stage 1 state. A server that has completed a confirmed lockdown is never re-armed.
+- name: Look for the lockdown-confirmed marker
+  ansible.builtin.stat:
+    path: "{{ lockdown_confirmed_marker }}"
+  register: rollback_timer_confirmed
+
+- name: Arm the timer
+  when: not rollback_timer_confirmed.stat.exists
+  block:
+    - name: Create the state directory
+      ansible.builtin.file:
+        path: "{{ managed_state_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # The rollback restarts sshd through the same script ssh_hardening uses.
+    - name: Install the sshd restart script
+      ansible.builtin.import_role:
+        name: ssh_hardening
+        tasks_from: restart_helper
+
+    - name: Install the rollback script
+      ansible.builtin.template:
+        src: rollback.sh.j2
+        dest: "{{ rollback_timer_script }}"
+        owner: root
+        group: root
+        mode: "0700"
+
+    # The unit may still be active (an interrupted run) or dead/failed after it fired; a failed
+    # transient unit keeps its name until it is reset, which would make systemd-run refuse.
+    - name: Clear any previous instance of the rollback unit
+      ansible.builtin.shell: |
+        systemctl stop {{ rollback_timer_unit }}.timer {{ rollback_timer_unit }}.service 2>/dev/null
+        systemctl reset-failed {{ rollback_timer_unit }}.timer {{ rollback_timer_unit }}.service 2>/dev/null
+        true
+      changed_when: false
+
+    # AccuracySec: without it systemd may fire up to a minute late.
+    - name: Start the rollback timer
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - "--on-active={{ rollback_timer_delay }}"
+          - --timer-property=AccuracySec=1s
+          - "--unit={{ rollback_timer_unit }}"
+          - "{{ rollback_timer_script }}"
+      changed_when: true

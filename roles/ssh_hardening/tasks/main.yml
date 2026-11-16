@@ -1,0 +1,62 @@
+---
+# Key-only login, no root, AllowUsers. Lockout-safe order: write the drop-in, check it with sshd -t
+# (a broken drop-in is removed, sshd is left alone), restart, then prove it with a NEW login and
+# with the effective sshd settings. A session that survives the restart proves nothing.
+- name: Install the sshd restart script
+  ansible.builtin.import_tasks: restart_helper.yml
+
+- name: Install the SSH hardening drop-in
+  ansible.builtin.template:
+    src: hardening.conf.j2
+    dest: "{{ ssh_hardening_dropin }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+# Whether the daemon runs the configuration now on disk is decided by comparing it with the one it was
+# last started with, not by whether this run changed a file: a run cut off between writing the drop-in
+# and the restart must be put right by the next one.
+- name: Apply the new SSH configuration
+  block:
+    - name: Check the SSH configuration
+      ansible.builtin.command: sshd -t
+      changed_when: false
+
+    # Right away, not as a deferred handler: the checks below must see the new configuration.
+    - name: Restart sshd when it runs another configuration than the one on disk
+      ansible.builtin.command: "{{ ssh_restart_script }} --if-changed"
+      register: ssh_hardening_restart
+      changed_when: "'restarted' in ssh_hardening_restart.stdout"
+  rescue:
+    - name: Remove the drop-in that does not work
+      ansible.builtin.file:
+        path: "{{ ssh_hardening_dropin }}"
+        state: absent
+
+    - name: Stop, the SSH configuration is broken
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: the new SSH configuration was rejected
+          ({{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default('no detail')) }}).
+          The drop-in {{ ssh_hardening_dropin }} has been removed; nothing was locked down.
+
+# Connections are never multiplexed (ansible.cfg), so this is a brand-new login over the tailnet.
+- name: Log in again with a fresh connection
+  ansible.builtin.wait_for_connection:
+    timeout: 30
+
+- name: Read the effective sshd settings
+  ansible.builtin.command: sshd -T
+  register: ssh_hardening_effective
+  changed_when: false
+
+- name: Check the settings sshd really uses
+  ansible.builtin.assert:
+    that:
+      - "'permitrootlogin no' in ssh_hardening_effective.stdout_lines"
+      - "'passwordauthentication no' in ssh_hardening_effective.stdout_lines"
+      - "('allowusers ' ~ admin_username) in ssh_hardening_effective.stdout_lines"
+    fail_msg: >-
+      {{ inventory_hostname }}: sshd does not use the hardened settings although the drop-in is in place
+      (another file may set them first). The rollback timer will undo the lockdown if you do not fix it.
+    quiet: true

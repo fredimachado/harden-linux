@@ -1,0 +1,4 @@
+---
+# Default entry: arm the timer (stage 2). Stage 3 calls confirm.yml.
+- name: Arm the rollback timer
+  ansible.builtin.import_tasks: arm.yml

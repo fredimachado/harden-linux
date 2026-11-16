@@ -1,0 +1,34 @@
+---
+# Stage 3, after every check passed: cancel the rollback and record the confirmation.
+- name: Create the state directory
+  ansible.builtin.file:
+    path: "{{ managed_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Cancel the rollback timer
+  ansible.builtin.shell: |
+    if systemctl is-active --quiet {{ rollback_timer_unit }}.timer; then
+      systemctl stop {{ rollback_timer_unit }}.timer
+      echo stopped
+    fi
+    systemctl reset-failed {{ rollback_timer_unit }}.timer {{ rollback_timer_unit }}.service 2>/dev/null || true
+  register: rollback_timer_cancel
+  changed_when: "'stopped' in rollback_timer_cancel.stdout"
+
+# force: false = written once, so a rerun reports no change.
+- name: Record the confirmed lockdown
+  ansible.builtin.copy:
+    dest: "{{ lockdown_confirmed_marker }}"
+    content: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+
+- name: Remove the marker of an earlier rollback
+  ansible.builtin.file:
+    path: "{{ rollback_timer_rolled_back_marker }}"
+    state: absent

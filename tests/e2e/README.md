@@ -28,6 +28,7 @@ bash tests/e2e/run.sh 00-harness     # selected scenarios
 | `05-key-expiry` | `tests/unit/key_expiry.yml`: the key-expiry decision on fixtures (needs the image only) |
 | `10-launcher` | launcher behaviour: refusals, first contact by password and key, missing Python, unsupported distribution |
 | `20-stage1` | stage 1 (admin user, Tailscale, state file, expiry check) and the gate, through the launcher |
+| `30-lockdown` | stages 2 and 3: rollback timer, ssh hardening, ufw, verify and confirm; second run; unconfirmed and cut runs roll back; expiring key, missing break-glass, key mode, declared public 22 |
 
 Scenarios source `lib.sh`, call `e2e_up` (idempotent) and `e2e_reset_target` (fresh server), then
 use the `e2e_*` helpers and `assert_*` checks. `e2e_down` removes the stack, its volumes and
@@ -44,14 +45,31 @@ command a user types. Arguments are harden.sh's: `target [--password] [--key P] 
 `HARDEN_ADMIN_PASSWORD` come from the caller's environment. Unless a test passes `--admin-key`, the
 harness's own admin key is used (never the developer's `~/.ssh/id_ed25519`).
 
+- A complete run now locks the server down (stages 2 and 3). Scenarios that test the launcher, stage 1 or
+  the gate, and want the public door left open, use `e2e_harden_stage1` (`harden_stage1` for the
+  `$out`/`$rc` wrapper): `e2e_harden ... -- --skip-tags stage2,stage3`. Scenarios that test the lockdown
+  use `e2e_harden` / `harden` as they are.
+- `E2E_HARDEN_DOCKER_ARGS="--name x"` (whitespace-split) adds `docker run` arguments to one `e2e_harden`
+  call, e.g. a container name so a run started in the background can be stopped.
 - `E2E_LAUNCHER=ps1 bash tests/e2e/run.sh 10-launcher` runs the same scenario through `harden.ps1`
-  under `pwsh` (arguments are translated to `-Password`, `-Key`, ...).
+  under `pwsh` (arguments are translated to `-Password`, `-Key`, ...; a bare `--` is dropped, because
+  pwsh 7 refuses it as a parameter name and `harden.ps1` adds its own before the extra arguments).
 - `e2e_write_inventory [key=value ...]` writes `.work/inventory/hosts.yml` with the host `target`
   (public address, `root`, admin `deploy`, the harness admin public key, Headscale login server);
   `key=value` overrides or adds keys (a value starting with `[` is raw YAML, else a string).
   The launcher is pointed at it with `HARDEN_INVENTORY`, and at `.work/state` with `HARDEN_STATE_DIR`.
 - `e2e_reset_target [base_image]` also takes a base image (default `ubuntu:24.04`, one image tag per
   base) and wipes `.work/state`, since a fresh server has no launcher state and new host keys.
+
+### Probing the target from outside
+
+- `e2e_target_listen <port>` starts a TCP listener on the target (it dies with the container), so "is
+  this port publicly reachable?" has something to answer.
+- `assert_public_port_open <port>` / `assert_public_port_closed <port>`: a connection attempt from the
+  client to the target's public address (`172.31.250.10`).
+- `assert_public_ssh_password_refused`: root with the password on the public address is turned away
+  (the port may be open). `e2e_tailnet_ssh_password <user> <password> [cmd]` tries a password login
+  over the tailnet and prints ssh's output.
 
 ### Tailnet switches
 

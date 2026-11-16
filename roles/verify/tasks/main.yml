@@ -1,0 +1,45 @@
+---
+# Stage 3, part one. Any failure fails the play, so the rollback timer is not cancelled.
+
+# 1. On the server.
+- name: Install the verification script
+  ansible.builtin.template:
+    src: verify.sh.j2
+    dest: "{{ verify_script }}"
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Run the checks on the server
+  ansible.builtin.command: "{{ verify_script }}"
+  register: verify_on_host
+  changed_when: false
+  failed_when: false
+
+- name: Show the checks
+  ansible.builtin.debug:
+    msg: "{{ verify_on_host.stdout_lines + verify_on_host.stderr_lines }}"
+
+- name: Stop if a check failed
+  ansible.builtin.fail:
+    msg: "{{ inventory_hostname }}: a check failed on the server (see the FAIL lines above). The rollback timer stays armed."
+  when: verify_on_host.rc != 0
+
+- name: Check the break-glass account
+  ansible.builtin.import_tasks: break_glass.yml
+
+# 2. From this machine, the way an attacker and you would see the server.
+- name: Check public SSH no longer answers
+  ansible.builtin.wait_for:
+    host: "{{ public_address }}"
+    port: 22
+    state: stopped
+    timeout: "{{ verify_public_port_wait }}"
+    connect_timeout: 3
+  delegate_to: localhost
+  become: false
+  when: "'22/tcp' not in public_ports"
+
+# The play connects over the tailnet with the key only (site.yml), on a fresh connection.
+- name: Log in over the tailnet with the key
+  ansible.builtin.ping:

@@ -1,0 +1,13 @@
+---
+# Reads the node's key expiry from the server and refuses a key that expires. Called at the end of
+# stage 1 (main.yml) and again from stage 2, so a plain rerun after stage 1 refused an expiring key
+# cannot lock the server down behind it.
+- name: Read the Tailscale status
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_status_final
+  changed_when: false
+
+- name: Refuse a node key that expires
+  ansible.builtin.include_tasks: check_expiry.yml
+  vars:
+    tailscale_status: "{{ tailscale_status_final.stdout | from_json }}"

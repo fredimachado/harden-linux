@@ -29,3 +29,31 @@ tailnet_gate_timeout: 60
 # Secrets arrive as plain variables, never read by a role from the environment or a vault by name:
 #   tailscale_auth_key    auth key for the first join (empty/undefined = server is already on the tailnet)
 #   admin_password_hash   SHA-512 crypt hash of the admin's console password (empty/undefined = leave it)
+
+# --- The lockdown (stages 2 and 3) ---------------------------------------------------------------
+
+# The sshd drop-in the lockdown writes. "00-" so it is read before cloud-init's 50-cloud-init.conf
+# (sshd uses the first value it reads for a keyword); that file is never edited. The rollback removes it.
+ssh_hardening_dropin: "/etc/ssh/sshd_config.d/00-{{ managed_prefix }}-hardening.conf"
+# The one script that restarts sshd (socket-aware); ssh_hardening and the rollback both call it.
+ssh_restart_script: "/usr/local/sbin/{{ managed_prefix }}-restart-sshd"
+# Hash of the sshd configuration the daemon was last (re)started with; written by that script.
+ssh_running_config_record: "{{ managed_state_dir }}/sshd-running-config"
+# true keeps port forwarding and remote editors working over SSH.
+ssh_allow_tcp_forwarding: false
+
+# Time span (systemd syntax) after which an unconfirmed lockdown is rolled back to the stage 1 state.
+rollback_timer_delay: 15m
+rollback_timer_unit: "{{ managed_prefix }}-rollback"
+# Written by stage 3 once the lockdown is verified. A server that has it is never re-armed.
+lockdown_confirmed_marker: "{{ managed_state_dir }}/lockdown-confirmed"
+
+# The account that must have a console password, for when SSH and the tailnet both fail.
+# "root" = rely on the provider's root console login instead.
+break_glass_user: "{{ admin_username }}"
+
+# true = also allow 41641/udp from anywhere, so Tailscale can use direct WireGuard paths.
+tailscale_direct_connections: false
+
+# Everything the firewall allows from the public internet (the ufw role applies it, verify checks it).
+firewall_public_allowed: "{{ (public_ports + (['41641/udp'] if tailscale_direct_connections | bool else [])) | unique | sort }}"

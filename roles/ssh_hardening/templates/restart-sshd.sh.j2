@@ -1,0 +1,29 @@
+#!/bin/bash
+# Managed by {{ managed_prefix }}. Restarts sshd so the configuration on disk takes effect, whatever the
+# distribution's unit layout, and records which configuration the daemon was started with. Called by
+# the ssh_hardening role (with --if-changed) and by the rollback (always restarts).
+#   --if-changed   restart only when the effective configuration differs from the recorded one
+#                  (no record counts as different). An interrupted earlier run, which wrote the
+#                  files but never restarted the daemon, is thereby put right.
+set -eu
+record={{ ssh_running_config_record }}
+sshd -t
+current="$(sshd -T | sha256sum)"
+if [ "${1:-}" = "--if-changed" ] && [ -f "$record" ] && [ "$current" = "$(cat "$record")" ]; then
+  echo unchanged
+  exit 0
+fi
+if systemctl is-active --quiet ssh.socket; then
+  # Socket activation (Ubuntu 24.04): the socket holds the listener, so restart it with the service.
+  systemctl restart ssh.socket ssh.service
+elif systemctl cat ssh.service >/dev/null 2>&1; then
+  systemctl restart ssh.service
+elif systemctl cat sshd.service >/dev/null 2>&1; then
+  systemctl restart sshd.service
+else
+  echo "no ssh or sshd systemd unit found" >&2
+  exit 1
+fi
+mkdir -p "$(dirname "$record")"
+echo "$current" >"$record"
+echo restarted

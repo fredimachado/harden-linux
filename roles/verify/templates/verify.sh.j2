@@ -1,0 +1,57 @@
+#!/bin/bash
+# Managed by {{ managed_prefix }}. Checks this server against what the playbook set up.
+# Every check prints OK or FAIL and all of them run; the exit status is non-zero if any failed.
+FAIL=0
+
+check() {
+  local description="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then
+    echo "OK    $description"
+  else
+    echo "FAIL  $description"
+    FAIL=1
+  fi
+}
+
+ufw_says() { ufw status verbose | grep -Eq "$1"; }
+sshd_uses() { sshd -T 2>/dev/null | grep -qx "$1"; }
+tailscale_running() {
+  tailscale status --json | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("BackendState") == "Running" else 1)'
+}
+# The "To" part of every ALLOW rule that applies to any source, except the tailnet interface rule.
+public_allowed() {
+  ufw status | sed -e 's/#.*//' -e 's/ (v6)//g' | awk '
+    /ALLOW/ {
+      to = $0
+      sub(/ +ALLOW.*/, "", to)
+      gsub(/ +/, " ", to)
+      if ($NF == "Anywhere" && to != "Anywhere on tailscale0") print to
+    }' | LC_ALL=C sort -u
+}
+public_ports_are_exactly() { [ "$(echo $(public_allowed))" = "$1" ]; }
+
+# --- firewall -------------------------------------------------------------------------------------
+check "ufw is active" ufw_says '^Status: active'
+check "ufw denies incoming by default" ufw_says '^Default: deny \(incoming\)'
+check "ufw allows everything in on tailscale0" ufw_says '^Anywhere on tailscale0 +ALLOW'
+echo "INFO  publicly allowed ports: [$(echo $(public_allowed))]"
+check "the publicly allowed ports are exactly [{{ firewall_public_allowed | join(' ') }}]" \
+  public_ports_are_exactly "{{ firewall_public_allowed | join(' ') }}"
+
+# --- ssh ------------------------------------------------------------------------------------------
+check "sshd configuration is valid" sshd -t
+check "sshd refuses root login" sshd_uses 'permitrootlogin no'
+check "sshd refuses passwords" sshd_uses 'passwordauthentication no'
+check "sshd admits only {{ admin_username }}" sshd_uses 'allowusers {{ admin_username }}'
+
+# --- tailscale ------------------------------------------------------------------------------------
+check "Tailscale is running" tailscale_running
+
+# Sections of the optional roles go here, each inside {% raw %}{% if <role>_enabled | bool %}{% endraw %} ... {% raw %}{% endif %}{% endraw %}.
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "verification FAILED"
+  exit 1
+fi
+echo "all checks passed"

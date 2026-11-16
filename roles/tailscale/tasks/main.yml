@@ -100,12 +100,5 @@
   delegate_to: localhost
   become: false
 
-- name: Read the Tailscale status again
-  ansible.builtin.command: tailscale status --json
-  register: tailscale_status_final
-  changed_when: false
-
 - name: Refuse a node key that expires
-  ansible.builtin.include_tasks: check_expiry.yml
-  vars:
-    tailscale_status: "{{ tailscale_status_final.stdout | from_json }}"
+  ansible.builtin.import_tasks: expiry.yml

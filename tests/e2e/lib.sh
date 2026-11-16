@@ -355,7 +355,8 @@ e2e_harden() {
         --key) cmd+=(-Key "$(_e2e_native_file "$2")") && shift ;;
         --admin-key) cmd+=(-AdminKey "$(_e2e_native_file "$2")") && shift ;;
         --tailnet-address) cmd+=(-TailnetAddress "$2") && shift ;;
-        --) cmd+=("$@") && break ;;
+        # pwsh refuses a bare "--" ("parameter name '' is ambiguous"); harden.ps1 puts it back itself
+        --) shift && cmd+=("$@") && break ;;
         *) cmd+=("$1") ;;
       esac
       shift
@@ -363,13 +364,19 @@ e2e_harden() {
   else
     cmd=(bash ./harden.sh "$@")
   fi
+  # E2E_HARDEN_DOCKER_ARGS (whitespace-split, optional): extra `docker run` arguments, e.g. "--name x".
   (
     cd "$E2E_REPO" &&
       export HARDEN_INVENTORY=tests/e2e/.work/inventory/hosts.yml HARDEN_STATE_DIR=tests/e2e/.work/state \
-        HARDEN_DOCKER_ARGS="--network container:$_E2E_TSCLIENT" &&
+        HARDEN_DOCKER_ARGS="--network container:$_E2E_TSCLIENT ${E2E_HARDEN_DOCKER_ARGS:-}" &&
       "${cmd[@]}"
   )
 }
+
+# Stage 1 and the gate only. A complete run now locks the server down (stages 2 and 3), so scenarios
+# that test stage 1, the launcher or the gate and want the public door left open run through this.
+# Same arguments as e2e_harden.
+e2e_harden_stage1() { e2e_harden "$@" -- --skip-tags stage2,stage3; }
 
 # --- assertions --------------------------------------------------------------------------------
 
@@ -388,6 +395,59 @@ assert_public_ssh_closed() {
     0) fail "public ssh ($E2E_PUBLIC_IP:22) still accepts connections" ;;
     *) fail "closed-port probe itself failed (exit $rc)" ;;
   esac
+}
+
+# A TCP listener on the target (so "is this port publicly reachable" can be tested). Lives until the
+# target is reset.
+e2e_target_listen() {
+  local port="$1" i
+  docker exec -d "$_E2E_TARGET" python3 -I -c '
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", int(sys.argv[1])))
+s.listen(16)
+while True:
+    s.accept()[0].close()
+' "$port"
+  for i in $(seq 1 20); do
+    e2e_target sh -c 'ss -ltn | grep -q ":$1 "' _ "$port" && return 0
+    sleep 0.5
+  done
+  fail "no listener came up on target port $port"
+}
+
+# From the client, to the target's public address.
+assert_public_port_open() {
+  e2e_client_can_connect "$E2E_PUBLIC_IP" "$1" 5 || fail "public port $1 does not accept connections"
+}
+assert_public_port_closed() {
+  local rc=0
+  e2e_client_can_connect "$E2E_PUBLIC_IP" "$1" 5 || rc=$?
+  case "$rc" in
+    3) return 0 ;;
+    0) fail "public port $1 accepts connections" ;;
+    *) fail "closed-port probe itself failed (exit $rc)" ;;
+  esac
+}
+
+# Root with the password, on the public address, must be turned away (the port itself may be open).
+assert_public_ssh_password_refused() {
+  local out
+  if out="$(_e2e_public_ssh_password true 2>&1)"; then
+    fail "public ssh with root password still works"
+  fi
+  grep -qF 'Permission denied' <<<"$out" || fail "public ssh login failed, but not by refusal: $out"
+}
+
+# A password login attempt over the tailnet as <user>; prints ssh's output, returns its status.
+e2e_tailnet_ssh_password() {
+  local user="$1" password="$2" ip
+  shift 2
+  ip="$(e2e_target_tailnet_ip)" || return 255
+  e2e_client sshpass -p "$password" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o LogLevel=ERROR -o PubkeyAuthentication=no -o PreferredAuthentications=password \
+    -o ConnectTimeout=10 "$user@$ip" "$@"
 }
 
 # Run a command on the target over the tailnet, key only, on a fresh connection, as <user>.
@@ -417,6 +477,11 @@ out="" rc=0
 harden() {
   rc=0
   out="$(e2e_harden "$@" 2>&1)" || rc=$?
+}
+# harden_stage1 <args...>: the same, for stage 1 and the gate only (see e2e_harden_stage1).
+harden_stage1() {
+  rc=0
+  out="$(e2e_harden_stage1 "$@" 2>&1)" || rc=$?
 }
 refused() { # <what> <expected text>: the last run failed and said <text>
   [ "$rc" -ne 0 ] || { echo "$out"; fail "$1: expected a non-zero exit, got 0"; }

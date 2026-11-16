@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# Stages 2 and 3, through the real launcher: the lockdown (rollback timer, ssh hardening, ufw), its
+# verification and confirmation, and everything that must keep a failed or interrupted run from
+# locking anyone out. Complete runs here, unlike 10 and 20, are not told to stop after stage 1.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
+
+ADMIN_PASSWORD="admin-console-pw-$$"
+UNIT=harden-linux-rollback
+STATE=/var/lib/harden-linux
+DROPIN=/etc/ssh/sshd_config.d/00-harden-linux-hardening.conf
+CLOUD_INIT=/etc/ssh/sshd_config.d/50-cloud-init.conf
+BG_NAME=harden-e2e-bg
+
+# Secrets of a first run come from the environment, as for a user.
+export HARDEN_SSH_PASSWORD="$E2E_ROOT_PASSWORD"
+unset TS_AUTHKEY HARDEN_ADMIN_PASSWORD
+
+timer_state() { e2e_target systemctl is-active "$UNIT.timer" 2>/dev/null || true; }
+on_target() { e2e_target test "$@"; } # on_target -e FILE, on_target ! -e FILE
+ufw_state() { e2e_target sh -c 'ufw status 2>/dev/null | head -1' || true; }
+# Wait (at most $1 seconds) for the rollback to have run to its end.
+wait_for_rollback() {
+  local i
+  for i in $(seq 1 "$1"); do
+    ! on_target -e "$STATE/rolled-back" || return 0
+    sleep 1
+  done
+  fail "the rollback did not run within $1 seconds"
+}
+first_run() { # first run with everything a first run needs; extra args go to the launcher
+  TS_AUTHKEY="$(e2e_authkey)" HARDEN_ADMIN_PASSWORD="$ADMIN_PASSWORD" harden target --password "$@"
+}
+assert_locked() {
+  assert_public_ssh_closed
+  assert_tailnet_ssh_works deploy "$admin_key"
+  on_target -e "$DROPIN" || fail "the ssh hardening drop-in is missing"
+  [ "$(ufw_state)" = "Status: active" ] || fail "ufw is not active: $(ufw_state)"
+}
+assert_stage1_state() { # nothing locked: the public door is as the provider left it
+  assert_public_ssh_password_works
+  on_target ! -e "$DROPIN" || fail "the ssh hardening drop-in exists"
+  [ "$(ufw_state)" != "Status: active" ] || fail "ufw is active"
+}
+
+e2e_up
+admin_key="$(e2e_keypair admin)"
+
+# 1. fresh server, the main path: locked, confirmed, nothing else reachable than declared
+e2e_write_inventory 'public_ports=["443/tcp"]'
+e2e_reset_target
+cloud_init_before="$(e2e_target sha256sum "$CLOUD_INIT")"
+e2e_target_listen 443
+e2e_target_listen 8080
+first_run
+succeeded "main path"
+grep -qF 'FAIL' <<<"$out" && { echo "$out"; fail "a verify check failed"; }
+assert_public_ssh_closed
+assert_tailnet_ssh_works deploy "$admin_key"
+e2e_tailnet_ssh deploy "$admin_key" sudo -n true || fail "deploy lost sudo"
+pw_out="$(e2e_tailnet_ssh_password deploy "$ADMIN_PASSWORD" true 2>&1)" && fail "password login as deploy over the tailnet works"
+grep -qF 'Permission denied' <<<"$pw_out" || fail "password login as deploy was not refused: $pw_out"
+pw_out="$(e2e_tailnet_ssh_password root "$E2E_ROOT_PASSWORD" true 2>&1)" && fail "root login over the tailnet works"
+grep -qF 'Permission denied' <<<"$pw_out" || fail "root login was not refused: $pw_out"
+on_target -e "$STATE/lockdown-confirmed" || fail "no lockdown-confirmed marker"
+[ "$(timer_state)" != active ] || fail "the rollback timer is still active"
+assert_public_port_open 443
+assert_public_port_closed 8080
+[ "$(e2e_target sha256sum "$CLOUD_INIT")" = "$cloud_init_before" ] || fail "cloud-init's sshd drop-in was modified"
+pass "fresh server: public 22 closed, tailnet ssh as deploy only, 443 open and 8080 not, confirmed, timer gone"
+
+# 2. a second run changes nothing
+harden target
+succeeded "second run"
+grep -qF 'later run' <<<"$out" || { echo "$out"; fail "later run not announced"; }
+grep -qF 'changed=0' <<<"$out" || { echo "$out"; fail "second run changed something"; }
+[ "$(timer_state)" != active ] || fail "a confirmed server was re-armed"
+assert_locked
+pass "second run: later run, changed=0, not re-armed"
+
+# 3. dropping a public port closes it
+e2e_write_inventory 'public_ports=[]'
+harden target
+succeeded "no public ports"
+assert_public_port_closed 443
+assert_locked
+pass "public_ports=[]: 443 is closed again"
+
+# 3b. a run cut between "drop-in written" and "sshd restarted": the files say hardened, the daemon
+# does not. Simulated on the confirmed server by restarting sshd (through the role's own restart
+# script) without the drop-in, then putting the identical drop-in back WITHOUT a restart.
+RESTART=/usr/local/sbin/harden-linux-restart-sshd
+e2e_target sh -ec "cp $DROPIN /root/dropin.aside && rm $DROPIN && $RESTART >/dev/null && cp /root/dropin.aside $DROPIN"
+pw_out="$(e2e_tailnet_ssh_password root "$E2E_ROOT_PASSWORD" true 2>&1)" ||
+  fail "the simulated state is not real: root/password over the tailnet does not work: $pw_out"
+harden target
+succeeded "run with the daemon behind the files"
+pw_out="$(e2e_tailnet_ssh_password root "$E2E_ROOT_PASSWORD" true 2>&1)" && fail "root/password over the tailnet still works after the run"
+grep -qF 'Permission denied' <<<"$pw_out" || fail "root login was not refused: $pw_out"
+pw_out="$(e2e_tailnet_ssh_password deploy "$ADMIN_PASSWORD" true 2>&1)" && fail "password login as deploy works after the run"
+assert_locked
+pass "sshd running behind its files: the run restarts it, root/password refused again"
+
+# 4. never confirmed: the timer puts the stage 1 state back, and a later run locks again
+e2e_write_inventory rollback_timer_delay=60s # stage 2 itself takes ~25 s after arming; the checks below need the rest
+e2e_reset_target
+first_run -- --skip-tags stage3
+succeeded "lockdown without confirmation"
+[ "$(timer_state)" = active ] || fail "the rollback timer is not armed after stage 2"
+assert_locked
+on_target ! -e "$STATE/lockdown-confirmed" || fail "lockdown-confirmed exists before stage 3"
+wait_for_rollback 120
+assert_stage1_state
+[ "$(timer_state)" != active ] || fail "the timer is still active after it fired"
+on_target ! -e "$STATE/lockdown-confirmed" || fail "lockdown-confirmed exists after a rollback"
+pass "unconfirmed lockdown: rolled back after the delay, stage 1 state restored"
+e2e_write_inventory
+harden target
+succeeded "run after a rollback"
+assert_locked
+assert_public_ssh_closed
+on_target -e "$STATE/lockdown-confirmed" || fail "not confirmed after the rerun"
+on_target ! -e "$STATE/rolled-back" || fail "stale rolled-back marker"
+[ "$(timer_state)" != active ] || fail "timer active after confirmation"
+pass "run after a rollback: re-armed, locked, confirmed, rolled-back marker gone"
+
+# 5. the tailnet is cut during stage 2: the run fails, the timer fires, the server is reachable again
+e2e_write_inventory rollback_timer_delay=45s
+e2e_reset_target
+bg_log="$E2E_WORK/bg.log" bg_rc="$E2E_WORK/bg.rc"
+rm -f "$bg_log" "$bg_rc"
+(
+  rc=0
+  out="$(TS_AUTHKEY="$(e2e_authkey)" HARDEN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+    E2E_HARDEN_DOCKER_ARGS="--name $BG_NAME" e2e_harden target --password 2>&1)" || rc=$?
+  printf '%s\n' "$out" >"$bg_log"
+  echo "$rc" >"$bg_rc"
+) &
+bg_pid=$!
+for _ in $(seq 1 600); do
+  [ "$(timer_state)" = active ] && break
+  [ ! -e "$bg_rc" ] || { cat "$bg_log"; fail "the run ended before it armed the rollback timer"; }
+  sleep 0.5
+done
+[ "$(timer_state)" = active ] || fail "the rollback timer was never armed"
+e2e_block_control_machine
+# A run cut off from its server must not hang (ansible.cfg's ServerAlive options): it ends well
+# before the timer has to be waited for twice. If it does hang, stop it so the scenario can report it.
+for _ in $(seq 1 120); do
+  [ -e "$bg_rc" ] && break
+  sleep 1
+done
+if [ ! -e "$bg_rc" ]; then
+  docker rm -f "$BG_NAME" >/dev/null 2>&1 || true
+  wait "$bg_pid" || true
+  fail "the run did not end within 120 s of the tailnet being cut"
+fi
+wait "$bg_pid" || true
+[ "$(cat "$bg_rc")" -ne 0 ] || { cat "$bg_log"; fail "a run cut off from the server exited 0"; }
+wait_for_rollback 90
+assert_public_ssh_password_works
+on_target ! -e "$STATE/lockdown-confirmed" || fail "a cut run was confirmed"
+pass "tailnet cut during stage 2: the run failed and the timer restored public ssh"
+e2e_unblock_control_machine
+e2e_write_inventory
+harden target
+succeeded "rerun after the cut"
+assert_locked
+on_target -e "$STATE/lockdown-confirmed" || fail "not confirmed after the rerun"
+pass "rerun after the cut: locked and confirmed"
+
+# 6. a node key that expires cannot be locked in behind
+e2e_node_expiry 180d
+e2e_reset_target
+first_run
+refused "expiring key, stage 1" "tailscale_allow_key_expiry"
+assert_stage1_state
+# stage 1 stopped before the gate, so the tailnet path has not been used yet: give it a moment, as a user would
+e2e_client_can_connect "$(e2e_target_tailnet_ip)" 22 30 || fail "the control machine cannot reach the target over the tailnet"
+harden target
+refused "expiring key, plain rerun" "expire"
+grep -qF 'later run' <<<"$out" || { echo "$out"; fail "the rerun did not take the later-run path"; }
+grep -qF 'tailscale_allow_key_expiry' <<<"$out" || { echo "$out"; fail "the rerun does not name the way out"; }
+assert_stage1_state
+e2e_node_expiry 0
+pass "expiring key: refused again on the later-run path, nothing locked"
+
+# 7. no break-glass: refused before anything is locked; root's console login can stand in for it
+e2e_reset_target
+TS_AUTHKEY="$(e2e_authkey)" harden target --password
+refused "no break-glass" "HARDEN_ADMIN_PASSWORD"
+assert_stage1_state
+e2e_write_inventory break_glass_user=root
+harden target
+succeeded "break_glass_user=root"
+assert_locked
+pass "no console password: refused before the lockdown; break_glass_user=root accepts root's"
+e2e_write_inventory
+
+# 8. key mode as a non-root bootstrap user, full run
+e2e_reset_target
+bkey="$(e2e_keypair bootstrap)"
+e2e_install_bootstrap_key ubuntu "$bkey.pub"
+e2e_write_inventory bootstrap_user=ubuntu
+TS_AUTHKEY="$(e2e_authkey)" HARDEN_ADMIN_PASSWORD="$ADMIN_PASSWORD" harden target --key "$bkey"
+succeeded "key mode as ubuntu"
+assert_locked
+pass "--key as a non-root user: locked, tailnet ssh works"
+
+# 9. a declared 22/tcp stays open, but root and passwords are refused on it
+e2e_write_inventory bootstrap_user=ubuntu 'public_ports=["22/tcp"]'
+harden target
+succeeded "public 22 declared"
+assert_public_port_open 22
+assert_public_ssh_password_refused
+assert_tailnet_ssh_works deploy "$admin_key"
+pass "22/tcp declared public: the port answers, root/password is refused"
+
+# leave a default server behind
+e2e_write_inventory
+e2e_reset_target

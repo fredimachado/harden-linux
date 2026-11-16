@@ -1,0 +1,92 @@
+---
+# The firewall: allow in on tailscale0, default deny incoming, allow only the declared public ports.
+# Never `ufw reset`: the rules are reconciled, so the firewall is never briefly open or shut.
+- name: Install ufw
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# Without the interface the interface rule would match nothing and enabling ufw would cut the tailnet.
+- name: Refuse to continue without the tailnet interface
+  ansible.builtin.assert:
+    that: "'tailscale0' in ansible_facts.interfaces"
+    fail_msg: "{{ inventory_hostname }}: there is no tailscale0 interface; the firewall would shut the tailnet out."
+    quiet: true
+
+- name: Read the ports allowed on the last run
+  ansible.builtin.slurp:
+    src: "{{ ufw_applied_ports_file }}"
+  register: ufw_applied
+  failed_when: false
+
+- name: Work out which public rules are no longer declared
+  ansible.builtin.set_fact:
+    ufw_stale_ports: >-
+      {{ ((ufw_applied.content | b64decode).split() if ufw_applied.content is defined else [])
+         | difference(firewall_public_allowed) }}
+
+# Recorded before any rule is added, so a run cut off half way still leaves a list that covers every
+# rule it may have added; the exact list is written once the rules are in place.
+- name: Remember the ports that may be open
+  ansible.builtin.copy:
+    dest: "{{ ufw_applied_ports_file }}"
+    content: "{{ (firewall_public_allowed + ufw_stale_ports) | unique | sort | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Allow everything arriving over the tailnet
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: tailscale0
+    comment: "{{ managed_prefix }}-tailnet"
+
+- name: Deny incoming by default
+  community.general.ufw:
+    default: deny
+    direction: incoming
+
+- name: Allow outgoing by default
+  community.general.ufw:
+    default: allow
+    direction: outgoing
+
+- name: Allow the declared public ports
+  community.general.ufw:
+    rule: allow
+    port: "{{ item.split('/')[0] }}"
+    proto: "{{ item.split('/')[1] }}"
+    comment: "{{ managed_prefix }}-public"
+  loop: "{{ firewall_public_allowed }}"
+
+- name: Remove the public rules that are no longer declared
+  community.general.ufw:
+    rule: allow
+    port: "{{ item.split('/')[0] }}"
+    proto: "{{ item.split('/')[1] }}"
+    delete: true
+  loop: "{{ ufw_stale_ports }}"
+
+- name: Log firewall events
+  community.general.ufw:
+    logging: "on"
+
+- name: Enable the firewall
+  community.general.ufw:
+    state: enabled
+
+- name: Remember the public ports
+  ansible.builtin.copy:
+    dest: "{{ ufw_applied_ports_file }}"
+    content: "{{ firewall_public_allowed | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+# Connections are never multiplexed (ansible.cfg), so this is a brand-new login over the tailnet.
+- name: Log in again with a fresh connection
+  ansible.builtin.wait_for_connection:
+    timeout: 30

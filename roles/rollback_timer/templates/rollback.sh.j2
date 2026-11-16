@@ -1,0 +1,17 @@
+#!/bin/bash
+# Managed by {{ managed_prefix }}. Run by systemd ({{ rollback_timer_unit }}.service) when the lockdown was
+# not confirmed in time: puts the server back to its stage 1 state. Every step runs even if an earlier
+# one failed, so it gets as far as it can.
+set -u
+logger -t {{ rollback_timer_unit }} "rollback: lockdown was not confirmed in time"
+if command -v ufw >/dev/null 2>&1; then
+  ufw --force disable
+fi
+rm -f {{ ssh_hardening_dropin }}
+if [ -x {{ ssh_restart_script }} ]; then
+  {{ ssh_restart_script }}
+else
+  logger -t {{ rollback_timer_unit }} "rollback: {{ ssh_restart_script }} is missing, sshd was not restarted"
+fi
+mkdir -p {{ managed_state_dir }}
+date -u > {{ rollback_timer_rolled_back_marker }}

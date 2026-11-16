@@ -1,0 +1,4 @@
+---
+verify_script: "/usr/local/sbin/{{ managed_prefix }}-verify"
+# How long (seconds) the outside-in check waits for the public SSH port to refuse a connection.
+verify_public_port_wait: 5
