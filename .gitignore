@@ -1,0 +1,5 @@
+inventory/hosts.yml
+.state/
+group_vars/all/secrets.yml
+tests/e2e/.work/
+*.retry

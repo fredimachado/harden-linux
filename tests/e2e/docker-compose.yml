@@ -1,0 +1,69 @@
+# Simulates "a fresh VPS + a tailnet + your machine" on one docker network.
+#   public   = the internet (172.31.250.0/24)
+#   headscale = the tailnet's control server          172.31.250.2
+#   tsclient  = your machine, already on the tailnet  172.31.250.3
+#   target    = the fresh VPS, runs real systemd      172.31.250.10
+name: harden-e2e
+
+networks:
+  public:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
+volumes:
+  headscale-data:
+  tsclient-state:
+
+services:
+  headscale:
+    image: headscale/headscale:v0.29.7
+    container_name: harden-e2e-headscale
+    command: ["serve"]
+    volumes:
+      - ./headscale/config.yaml:/etc/headscale/config.yaml:ro
+      - headscale-data:/var/lib/headscale
+    healthcheck:
+      test: ["CMD", "headscale", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      public:
+        ipv4_address: 172.31.250.2
+
+  tsclient:
+    image: tailscale/tailscale:v1.104.7
+    container_name: harden-e2e-tsclient
+    # kernel mode on purpose: throwaway containers share this netns and need a real tailscale0 route
+    entrypoint: ["tailscaled", "--state=/var/lib/tailscale/tailscaled.state", "--socket=/var/run/tailscale/tailscaled.sock"]
+    environment:
+      TS_USERSPACE: "false"
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - tsclient-state:/var/lib/tailscale
+    depends_on:
+      headscale:
+        condition: service_healthy
+    networks:
+      public:
+        ipv4_address: 172.31.250.3
+
+  target:
+    build:
+      context: ./target
+      args:
+        BASE_IMAGE: ${E2E_TARGET_BASE_IMAGE:-ubuntu:24.04}
+    image: harden-e2e-target:local
+    container_name: harden-e2e-target
+    hostname: target
+    privileged: true
+    stop_signal: SIGRTMIN+3
+    tmpfs:
+      - /run
+      - /run/lock
+    networks:
+      public:
+        ipv4_address: 172.31.250.10

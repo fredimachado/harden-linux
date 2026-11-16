@@ -1,0 +1,69 @@
+# Minimal headscale config for the e2e harness (schema of headscale v0.29).
+# Plain HTTP on the harness' "public" network, sqlite, no DERP, MagicDNS off.
+server_url: http://172.31.250.2:8080
+listen_addr: 0.0.0.0:8080
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+grpc_allow_insecure: false
+
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key
+
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+
+# Embedded DERP is the only way to give headscale a non-empty DERP map without
+# reaching out to tailscale.com; nodes still talk directly on the shared docker network.
+derp:
+  server:
+    enabled: true
+    region_id: 999
+    region_code: e2e
+    region_name: e2e embedded DERP
+    verify_clients: true
+    stun_listen_addr: 0.0.0.0:3478
+    private_key_path: /var/lib/headscale/derp_server_private.key
+    automatically_add_embedded_derp_region: true
+    ipv4: 172.31.250.2
+  urls: []
+  paths: []
+  auto_update_enabled: false
+
+disable_check_updates: true
+
+# 0 = nodes registered without a client-requested expiry never expire.
+node:
+  expiry: 0
+
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+    write_ahead_log: true
+
+log:
+  level: info
+  format: text
+
+policy:
+  mode: file
+  path: ""
+
+# All DNS fields empty: headscale pushes no DNS config, so clients leave /etc/resolv.conf alone.
+dns:
+  magic_dns: false
+  override_local_dns: false
+  base_domain: ""
+  nameservers:
+    global: []
+    split: {}
+  search_domains: []
+  extra_records: []
+
+unix_socket: /var/run/headscale/headscale.sock
+unix_socket_permission: "0770"
+
+logtail:
+  enabled: false
