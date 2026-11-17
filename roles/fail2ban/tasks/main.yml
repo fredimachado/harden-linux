@@ -1,0 +1,29 @@
+---
+# Local bans from sshd authentication failures, enforced through ufw so they agree with the host
+# firewall. Complements CrowdSec. The tailnet is never banned: ignoreip.
+- name: Install fail2ban
+  ansible.builtin.apt:
+    name:
+      - fail2ban
+      - python3-systemd # the systemd backend below reads sshd's log from the journal
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Configure the sshd jail
+  ansible.builtin.template:
+    src: jail.conf.j2
+    dest: "/etc/fail2ban/jail.d/99-{{ managed_prefix }}-sshd.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart fail2ban
+
+- name: Enable and start fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    state: started
+    enabled: true
+
+- name: Apply the jail configuration
+  ansible.builtin.meta: flush_handlers

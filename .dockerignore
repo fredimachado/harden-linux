@@ -1,3 +1,4 @@
 .git
 .state
 tests/e2e/.work
+secrets.yml

@@ -57,3 +57,47 @@ tailscale_direct_connections: false
 
 # Everything the firewall allows from the public internet (the ufw role applies it, verify checks it).
 firewall_public_allowed: "{{ (public_ports + (['41641/udp'] if tailscale_direct_connections | bool else [])) | unique | sort }}"
+
+# --- Additional hardening ------------------------------------------------------------------------
+
+# apt dist-upgrade on every run (before the rollback timer is armed: it can take longer than the window).
+os_baseline_upgrade_packages: true
+# false on kernels/containers without AppArmor (LXC, OpenVZ).
+os_baseline_require_apparmor: true
+# false where the clock belongs to the hypervisor or the container host.
+os_baseline_require_time_sync: true
+# Each of these roles is skipped when false; nothing already installed is removed.
+disable_ipv6_enabled: true
+fail2ban_enabled: true
+crowdsec_enabled: true
+auditd_enabled: true
+docker_lockdown_enabled: true
+
+# Never banned by fail2ban or CrowdSec. Address ranges, because ban lists work on source addresses;
+# the firewall itself trusts the interface tailscale0, never these ranges.
+tailnet_cidrs: ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
+
+# CrowdSec alerts. Each channel needs its secrets (plain variables, from secrets.yml or -e):
+#   crowdsec_telegram_bot_token, crowdsec_telegram_chat_id    for Telegram
+#   crowdsec_discord_webhook_url                              for Discord
+crowdsec_telegram_enabled: false
+crowdsec_discord_enabled: false
+
+# Shared by a hardening role and by verify (and the rollback), so each is decided in one place.
+# The kernel keys os_baseline writes to sysctl and verify reads back.
+os_baseline_sysctl:
+  net.ipv4.tcp_syncookies: 1
+  net.ipv4.tcp_max_syn_backlog: 2048
+  net.ipv4.conf.all.accept_redirects: 0
+  net.ipv4.conf.default.accept_redirects: 0
+  net.ipv4.conf.all.send_redirects: 0
+  net.ipv4.conf.default.send_redirects: 0
+  net.ipv4.icmp_echo_ignore_broadcasts: 1
+  net.ipv4.conf.all.rp_filter: 1
+  net.ipv4.conf.default.rp_filter: 1
+  net.ipv4.conf.all.log_martians: 1
+os_baseline_sysctl_file: "/etc/sysctl.d/99-{{ managed_prefix }}.conf"
+os_baseline_journald_dropin: "/etc/systemd/journald.conf.d/99-{{ managed_prefix }}.conf"
+# The CrowdSec list of addresses that are never banned, and the unit of its firewall bouncer.
+crowdsec_allowlist: "{{ managed_prefix }}-tailnet"
+crowdsec_bouncer_unit: crowdsec-firewall-bouncer

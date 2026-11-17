@@ -1,0 +1,23 @@
+---
+# Polls the detached package upgrade until it has finished. A poll that finds the server unreachable
+# (tailscaled restarting) ends the poll task, because ignore_unreachable does not retry: so the
+# server is waited for with wait_for_connection and the poll starts again, from this same file.
+- name: Poll the package upgrade
+  ansible.builtin.async_status:
+    jid: "{{ os_baseline_upgrade_job.ansible_job_id }}"
+  register: os_baseline_upgrade
+  until: os_baseline_upgrade.finished | default(false) | bool
+  retries: 720
+  delay: 5
+  ignore_unreachable: true
+
+- name: Wait for the server to answer again, then poll again
+  when: os_baseline_upgrade is unreachable
+  block:
+    - name: Wait for the server to answer again
+      ansible.builtin.wait_for_connection:
+        timeout: 900
+        sleep: 5
+
+    - name: Poll again
+      ansible.builtin.include_tasks: upgrade_wait.yml

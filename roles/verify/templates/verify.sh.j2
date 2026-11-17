@@ -48,7 +48,80 @@ check "sshd admits only {{ admin_username }}" sshd_uses 'allowusers {{ admin_use
 # --- tailscale ------------------------------------------------------------------------------------
 check "Tailscale is running" tailscale_running
 
-# Sections of the optional roles go here, each inside {% raw %}{% if <role>_enabled | bool %}{% endraw %} ... {% raw %}{% endif %}{% endraw %}.
+# --- os_baseline (always) -------------------------------------------------------------------------
+unattended_upgrades_on() { apt-config dump | grep -qx 'APT::Periodic::Unattended-Upgrade "1";'; }
+sysctl_is() { [ "$(sysctl -n "$1" 2>/dev/null)" = "$2" ]; }
+check "unattended-upgrades is enabled" unattended_upgrades_on
+{% for key, value in os_baseline_sysctl.items() %}
+check "sysctl {{ key }} is {{ value }}" sysctl_is {{ key }} {{ value }}
+{% endfor %}
+check "journald limits are in place" grep -q '^SystemMaxUse=' {{ os_baseline_journald_dropin }}
+{% if os_baseline_require_apparmor | bool %}
+apparmor_enforcing() { apparmor_status | grep -Eqi '[1-9][0-9]* profiles are in enforce mode'; }
+check "AppArmor is enforcing profiles" apparmor_enforcing
+{% endif %}
+{% if os_baseline_require_time_sync | bool %}
+clock_synchronized() { [ "$(timedatectl show -p NTPSynchronized --value)" = yes ]; }
+check "the clock is synchronized" clock_synchronized
+{% endif %}
+{% if disable_ipv6_enabled | bool %}
+
+# --- disable_ipv6 ---------------------------------------------------------------------------------
+check "IPv6 is disabled" sysctl_is net.ipv6.conf.all.disable_ipv6 1
+{% endif %}
+{% if fail2ban_enabled | bool %}
+
+# --- fail2ban -------------------------------------------------------------------------------------
+fail2ban_ignores_tailnet() {
+  local ignored cidr
+  ignored="$(fail2ban-client get sshd ignoreip)" || return 1
+  for cidr in {{ tailnet_cidrs | join(' ') }}; do
+    grep -qF -- "$cidr" <<<"$ignored" || return 1
+  done
+}
+fail2ban_bans_through_ufw() { fail2ban-client get sshd actions | grep -qx 'ufw'; }
+check "fail2ban is active" systemctl is-active --quiet fail2ban
+check "fail2ban has the sshd jail" fail2ban-client status sshd
+check "fail2ban never bans the tailnet" fail2ban_ignores_tailnet
+check "fail2ban bans through ufw" fail2ban_bans_through_ufw
+{% endif %}
+{% if crowdsec_enabled | bool %}
+
+# --- crowdsec -------------------------------------------------------------------------------------
+crowdsec_has_scenario() { cscli scenarios list -o raw | grep -q '^crowdsecurity/ssh-bf,'; }
+bouncer_registered() { cscli bouncers list -o raw | grep -q 'firewall-bouncer'; }
+allowlist_covers_tailnet() {
+  local list cidr
+  list="$(cscli allowlists inspect {{ crowdsec_allowlist }} -o json)" || return 1
+  for cidr in {{ tailnet_cidrs | join(' ') }}; do
+    grep -qF -- "\"$cidr\"" <<<"$list" || return 1
+  done
+}
+check "CrowdSec is active" systemctl is-active --quiet crowdsec
+check "the CrowdSec firewall bouncer is active" systemctl is-active --quiet {{ crowdsec_bouncer_unit }}
+check "CrowdSec has the ssh-bf scenario" crowdsec_has_scenario
+check "the firewall bouncer is registered with CrowdSec" bouncer_registered
+check "the CrowdSec allowlist covers the tailnet" allowlist_covers_tailnet
+{% endif %}
+{% if auditd_enabled | bool %}
+
+# --- auditd ---------------------------------------------------------------------------------------
+audit_has_identity_rules() { auditctl -l | grep -q -- '-k identity'; }
+check "auditd is active" systemctl is-active --quiet auditd
+check "auditd has the identity rules loaded" audit_has_identity_rules
+{% endif %}
+{% if docker_lockdown_enabled | bool %}
+
+# --- docker_lockdown ------------------------------------------------------------------------------
+docker_user_accepts_tailnet() { iptables -S DOCKER-USER | grep -qx -- '-A DOCKER-USER -i tailscale0 -j ACCEPT'; }
+docker_user_drops_public() {
+  local nic
+  nic="$(ip -o -4 route show to default | awk '{print $5; exit}')"
+  [ -n "$nic" ] && iptables -S DOCKER-USER | grep -qx -- "-A DOCKER-USER -i $nic -m conntrack --ctstate NEW -j DROP"
+}
+check "DOCKER-USER accepts the tailnet interface" docker_user_accepts_tailnet
+check "DOCKER-USER drops new connections from the public interface" docker_user_drops_public
+{% endif %}
 
 if [ "$FAIL" -ne 0 ]; then
   echo "verification FAILED"

@@ -85,7 +85,11 @@
       ansible.builtin.import_role:
         name: verify
         tasks_from: break_glass
-    # 2. The safety net, then the lockdown.
+    # 2. The OS baseline first: a package upgrade can outlast the rollback window, and it locks nothing.
+    - name: Bring the OS to its baseline
+      ansible.builtin.import_role:
+        name: os_baseline
+    # 3. The safety net, then the lockdown.
     - name: Arm the rollback timer
       ansible.builtin.import_role:
         name: rollback_timer
@@ -95,6 +99,27 @@
     - name: Close the firewall
       ansible.builtin.import_role:
         name: ufw
+    # 4. The rest runs inside the rollback window: ufw reloads and bans can cut access.
+    - name: Turn IPv6 off
+      ansible.builtin.import_role:
+        name: disable_ipv6
+      when: disable_ipv6_enabled | bool
+    - name: Ban repeated SSH failures (fail2ban)
+      ansible.builtin.import_role:
+        name: fail2ban
+      when: fail2ban_enabled | bool
+    - name: Install CrowdSec
+      ansible.builtin.import_role:
+        name: crowdsec
+      when: crowdsec_enabled | bool
+    - name: Audit sensitive files and privilege escalation
+      ansible.builtin.import_role:
+        name: auditd
+      when: auditd_enabled | bool
+    - name: Keep container-published ports off the public interface
+      ansible.builtin.import_role:
+        name: docker_lockdown
+      when: docker_lockdown_enabled | bool
 
 # Any failure here fails the play, so the confirmation never runs and the rollback timer stays armed.
 - name: "Stage 3: verify and confirm"

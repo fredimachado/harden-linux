@@ -1,0 +1,186 @@
+---
+# Package upgrade, unattended security upgrades, kernel hardening, journald limits, time sync and
+# AppArmor checks. Runs before the rollback timer is armed: an upgrade can outlast the timer's
+# window, and nothing here can lock anyone out.
+- name: Update the apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+# The play runs over the tailnet, and the upgrade can upgrade Tailscale itself: tailscaled restarts and
+# the connection the apt task runs on drops. So the upgrade runs detached (async: it survives the loss
+# of its connection) and is polled on fresh logins (connections are never multiplexed), see upgrade_wait.yml.
+- name: Start the package upgrade
+  ansible.builtin.apt:
+    upgrade: dist
+    autoremove: true
+  async: 3600
+  poll: 0
+  register: os_baseline_upgrade_job
+  changed_when: false # starting a job changes nothing; the poll reports whether packages changed
+  when: os_baseline_upgrade_packages | bool
+
+- name: Wait for the package upgrade
+  ansible.builtin.include_tasks: upgrade_wait.yml
+  when: os_baseline_upgrade_packages | bool
+
+- name: Check the package upgrade finished and succeeded
+  ansible.builtin.assert:
+    that:
+      - os_baseline_upgrade.finished | default(false) | bool
+      - not (os_baseline_upgrade.failed | default(false) | bool)
+    fail_msg: >-
+      {{ inventory_hostname }}: the package upgrade did not finish or failed (it is given an hour, polled every
+      5 seconds; an unreachable server is retried): {{ os_baseline_upgrade.msg | default('no result') }}
+    quiet: true
+  when: os_baseline_upgrade_packages | bool
+
+- name: Install the baseline packages
+  ansible.builtin.apt:
+    name: "{{ os_baseline_packages }}"
+    state: present
+
+# --- unattended security upgrades ---------------------------------------------------------------
+- name: Write the APT periodic configuration
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+
+- name: Write the security-only unattended-upgrades policy
+  ansible.builtin.template:
+    src: 50unattended-upgrades.j2
+    dest: /etc/apt/apt.conf.d/50unattended-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+# --- journald -----------------------------------------------------------------------------------
+- name: Create the journald drop-in directory
+  ansible.builtin.file:
+    path: "{{ os_baseline_journald_dropin | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure journald persistence and size limits
+  ansible.builtin.template:
+    src: journald.conf.j2
+    dest: "{{ os_baseline_journald_dropin }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart journald
+
+# --- kernel hardening ---------------------------------------------------------------------------
+- name: Write the kernel hardening sysctl file
+  ansible.builtin.template:
+    src: sysctl.conf.j2
+    dest: "{{ os_baseline_sysctl_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+# Every run, not only when the file changed: a run cut off between the two leaves files that say
+# one thing and a kernel that does another.
+- name: Apply the kernel hardening
+  ansible.builtin.command: "sysctl -p {{ os_baseline_sysctl_file }}"
+  changed_when: false
+
+# ufw applies its own /etc/ufw/sysctl.conf at every start and reload (so also at every boot, after
+# systemd-sysctl), and that file sets log_martians=0. Two owners of one key: the file ufw reads is
+# made to say what ours says.
+- name: Keep ufw's own sysctl file in agreement
+  ansible.builtin.lineinfile:
+    path: /etc/ufw/sysctl.conf
+    regexp: "^#?{{ item.key | replace('.', '/') }}="
+    line: "{{ item.key | replace('.', '/') }}={{ item.value }}"
+  loop: "{{ os_baseline_sysctl | dict2items }}"
+
+# --- time sync ----------------------------------------------------------------------------------
+- name: Make sure the clock is synchronized
+  when: os_baseline_require_time_sync | bool
+  block:
+    # systemd-timesyncd conflicts with the other time daemons: installing it would remove them.
+    - name: Look for another time daemon
+      ansible.builtin.shell: dpkg-query -W -f '${db:Status-Abbrev}${Package}\n' chrony ntp ntpsec openntpd 2>/dev/null | grep -q '^ii'
+      register: os_baseline_other_time_daemon
+      changed_when: false
+      failed_when: false
+
+    - name: Install systemd-timesyncd
+      ansible.builtin.apt:
+        name: systemd-timesyncd
+        state: present
+      when: os_baseline_other_time_daemon.rc != 0
+
+    - name: Enable and start systemd-timesyncd
+      ansible.builtin.systemd:
+        name: systemd-timesyncd
+        enabled: true
+        state: started
+      when: os_baseline_other_time_daemon.rc != 0
+
+    - name: Wait for the system clock to synchronize
+      ansible.builtin.command: timedatectl show -p NTPSynchronized --value
+      register: os_baseline_ntp_synchronized
+      retries: 30
+      delay: 2
+      until: (os_baseline_ntp_synchronized.stdout | trim) == "yes"
+      failed_when: false
+      changed_when: false
+
+    - name: Check the clock is synchronized
+      ansible.builtin.assert:
+        that: (os_baseline_ntp_synchronized.stdout | trim) == "yes"
+        fail_msg: >-
+          {{ inventory_hostname }}: the system clock did not synchronize within a minute. If the clock belongs to the
+          hypervisor or the container host, set os_baseline_require_time_sync: false.
+        quiet: true
+
+# --- AppArmor -----------------------------------------------------------------------------------
+- name: Check AppArmor
+  when: os_baseline_require_apparmor | bool
+  block:
+    - name: Install the AppArmor utilities
+      ansible.builtin.apt:
+        name: apparmor-utils
+        state: present
+
+    - name: Read the AppArmor kernel switch
+      ansible.builtin.slurp:
+        src: /sys/module/apparmor/parameters/enabled
+      register: os_baseline_apparmor_enabled
+      failed_when: false
+
+    - name: Check AppArmor is enabled in the kernel
+      ansible.builtin.assert:
+        that:
+          - os_baseline_apparmor_enabled.content is defined
+          - (os_baseline_apparmor_enabled.content | b64decode | trim) == "Y"
+        fail_msg: >-
+          {{ inventory_hostname }}: AppArmor is not enabled in the kernel. On a kernel or container without AppArmor
+          (LXC, OpenVZ), set os_baseline_require_apparmor: false.
+        quiet: true
+
+    - name: Read the AppArmor status
+      ansible.builtin.command: apparmor_status
+      register: os_baseline_apparmor_status
+      changed_when: false
+
+    - name: Check AppArmor enforces profiles
+      ansible.builtin.assert:
+        that: os_baseline_apparmor_status.stdout is search('(?i)[1-9][0-9]* profiles are in enforce mode')
+        fail_msg: >-
+          {{ inventory_hostname }}: AppArmor has no profile in enforce mode. If AppArmor is not meant to run here,
+          set os_baseline_require_apparmor: false.
+        quiet: true
+
+- name: Apply the changed configuration
+  ansible.builtin.meta: flush_handlers

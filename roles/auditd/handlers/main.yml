@@ -1,0 +1,6 @@
+---
+# auditd refuses `systemctl restart`, so the rules are loaded with augenrules. If that fails the
+# check in verify (the identity rules are loaded) fails, which keeps the rollback timer armed.
+- name: Reload audit rules
+  ansible.builtin.command: augenrules --load
+  changed_when: true

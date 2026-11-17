@@ -3,3 +3,4 @@ inventory/hosts.yml
 group_vars/all/secrets.yml
 tests/e2e/.work/
 *.retry
+secrets.yml

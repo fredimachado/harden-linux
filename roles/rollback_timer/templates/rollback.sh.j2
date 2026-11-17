@@ -7,6 +7,10 @@ logger -t {{ rollback_timer_unit }} "rollback: lockdown was not confirmed in tim
 if command -v ufw >/dev/null 2>&1; then
   ufw --force disable
 fi
+# CrowdSec's bouncer keeps its own drop rules in the kernel, outside ufw's chains, so disabling ufw does
+# not lift a ban (fail2ban's bans are ufw rules and go with it). Stop the bouncer; it is not installed
+# in the stage 1 state, and the next run starts it again.
+systemctl stop {{ crowdsec_bouncer_unit }} 2>/dev/null
 rm -f {{ ssh_hardening_dropin }}
 if [ -x {{ ssh_restart_script }} ]; then
   {{ ssh_restart_script }}

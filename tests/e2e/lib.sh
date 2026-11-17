@@ -262,6 +262,9 @@ print(json.load(sys.stdin)["key"])
 '
 }
 
+# Tailnet IPv4 of the control machine (tsclient), the source address of every tailnet connection.
+e2e_client_tailnet_ip() { docker exec "$_E2E_TSCLIENT" tailscale ip -4; }
+
 # Tailnet IPv4 of the target as registered in headscale; non-zero exit if there is none.
 e2e_target_tailnet_ip() {
   local ip
@@ -321,6 +324,17 @@ vars_ = {
     "admin_ssh_public_key": sys.argv[1],
     "public_ports": "[]",
     "tailscale_login_server": "http://172.31.250.2:8080",
+    # The optional hardening is off unless a scenario switches it on, so the scenarios of the lockdown
+    # stay fast. The container has no AppArmor and no running systemd-timesyncd, so those two
+    # requirements are off here (scenario 40 says what it saw).
+    "os_baseline_upgrade_packages": "false",
+    "os_baseline_require_apparmor": "false",
+    "os_baseline_require_time_sync": "false",
+    "disable_ipv6_enabled": "false",
+    "fail2ban_enabled": "false",
+    "crowdsec_enabled": "false",
+    "auditd_enabled": "false",
+    "docker_lockdown_enabled": "false",
 }
 for pair in sys.argv[2:]:
     key, _, value = pair.partition("=")
@@ -329,6 +343,21 @@ print("all:\n  hosts:\n    target:")
 for key, value in vars_.items():
     print("      %s: %s" % (key, value if value.startswith("[") else json.dumps(value)))
 ' "$admin_pub" "$@" >"$E2E_WORK/inventory/hosts.yml"
+}
+
+# Write $E2E_WORK/secrets.yml (the file the launcher reads through HARDEN_SECRETS): the key=value
+# arguments, encrypted with ansible-vault under <password>, inside the runner image.
+# usage: e2e_write_secrets_vault <password> key=value ...
+e2e_write_secrets_vault() {
+  local password="$1"
+  shift
+  mkdir -p "$E2E_WORK"
+  printf '%s\n' "$password" | e2e_client sh -ec '
+    umask 077
+    cat >/tmp/vault-password
+    python3 -I -c "import json, sys; print(json.dumps(dict(a.split(\"=\", 1) for a in sys.argv[1:])))" "$@" >/tmp/plain.yml
+    ansible-vault encrypt --vault-password-file /tmp/vault-password --output /e2e/secrets.yml /tmp/plain.yml >/dev/null
+  ' _ "$@" || fail "could not create the vault file"
 }
 
 # Docker-friendly absolute path of an existing file.
@@ -368,6 +397,7 @@ e2e_harden() {
   (
     cd "$E2E_REPO" &&
       export HARDEN_INVENTORY=tests/e2e/.work/inventory/hosts.yml HARDEN_STATE_DIR=tests/e2e/.work/state \
+        HARDEN_SECRETS=tests/e2e/.work/secrets.yml \
         HARDEN_DOCKER_ARGS="--network container:$_E2E_TSCLIENT ${E2E_HARDEN_DOCKER_ARGS:-}" &&
       "${cmd[@]}"
   )

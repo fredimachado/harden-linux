@@ -1,0 +1,23 @@
+# Managed by {{ managed_prefix }} - do not edit by hand.
+# CrowdSec HTTP plugin -> Discord incoming webhook.
+# The Go template blocks are raw so that Ansible's Jinja does not interpret them.
+type: http
+name: discord
+log_level: info
+group_wait: 30s
+group_threshold: 10
+timeout: 10s
+format: |
+  {
+    "embeds": [
+      {
+        "title": "{{ inventory_hostname }} CrowdSec",
+        "color": 15158332,
+        "description": "{% raw %}{{ range . }}{{ range .Decisions }}`{{ .Value }}` -> **{{ .Type }}** {{ .Duration }}\n{{ .Scenario }}\n{{ end }}{{ end }}{% endraw %}"
+      }
+    ]
+  }
+url: "{{ crowdsec_discord_webhook_url }}"
+method: POST
+headers:
+  Content-Type: application/json

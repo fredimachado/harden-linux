@@ -1,0 +1,8 @@
+# Managed by {{ managed_prefix }} - do not edit by hand.
+# sshd logs to the journal (the unit is ssh.service on Ubuntu and Debian, sshd.service elsewhere).
+source: journalctl
+journalctl_filter:
+  - _SYSTEMD_UNIT=ssh.service
+  - _SYSTEMD_UNIT=sshd.service
+labels:
+  type: syslog

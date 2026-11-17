@@ -1,0 +1,5 @@
+---
+# ufw is installed here (the ufw role installs it as well) so that its sysctl file can be aligned below.
+os_baseline_packages:
+  - unattended-upgrades
+  - ufw

@@ -1,0 +1,9 @@
+*filter
+:DOCKER-USER - [0:0]
+-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A DOCKER-USER -i tailscale0 -j ACCEPT
+-A DOCKER-USER -i lo -j ACCEPT
+-A DOCKER-USER -i docker0 -j RETURN
+-A DOCKER-USER -i br+ -j RETURN
+-A DOCKER-USER -i {{ ansible_facts.default_ipv4.interface }} -m conntrack --ctstate NEW -j DROP
+COMMIT

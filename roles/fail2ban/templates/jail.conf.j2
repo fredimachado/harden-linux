@@ -1,0 +1,19 @@
+# Managed by {{ managed_prefix }} - do not edit by hand.
+[DEFAULT]
+# sshd logs to the journal on a fresh server; there is no /var/log/auth.log.
+backend = systemd
+# Never ban loopback or the tailnet.
+ignoreip = 127.0.0.1/8 ::1 {{ tailnet_cidrs | join(' ') }}
+
+[sshd]
+enabled = true
+port = ssh
+filter = sshd
+# Bans go through ufw, so they agree with the host firewall. Set here and not in [DEFAULT]: the
+# distribution's jail.d/defaults-debian.conf sets banaction = nftables and is read after this file,
+# but a value in the jail's own section wins over any [DEFAULT].
+banaction = ufw
+banaction_allports = ufw
+maxretry = 5
+findtime = 10m
+bantime = 1h

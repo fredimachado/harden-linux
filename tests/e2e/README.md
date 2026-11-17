@@ -29,6 +29,7 @@ bash tests/e2e/run.sh 00-harness     # selected scenarios
 | `10-launcher` | launcher behaviour: refusals, first contact by password and key, missing Python, unsupported distribution |
 | `20-stage1` | stage 1 (admin user, Tailscale, state file, expiry check) and the gate, through the launcher |
 | `30-lockdown` | stages 2 and 3: rollback timer, ssh hardening, ufw, verify and confirm; second run; unconfirmed and cut runs roll back; expiring key, missing break-glass, key mode, declared public 22 |
+| `40-hardening` | the optional roles (`os_baseline`, `disable_ipv6`, `fail2ban`, `crowdsec`, `docker_lockdown`; `auditd` is off, see below): verify lines, behaviour (a failed-login burst over the tailnet bans nobody, a ban lands in ufw and in the bouncer's set, the tailnet is allowlisted, `DOCKER-USER` holds each rule once), second run `changed=0`, toggles off, an unconfirmed run with bans in place rolls back, the vault file for the CrowdSec Telegram secrets |
 
 Scenarios source `lib.sh`, call `e2e_up` (idempotent) and `e2e_reset_target` (fresh server), then
 use the `e2e_*` helpers and `assert_*` checks. `e2e_down` removes the stack, its volumes and
@@ -58,6 +59,14 @@ harness's own admin key is used (never the developer's `~/.ssh/id_ed25519`).
   (public address, `root`, admin `deploy`, the harness admin public key, Headscale login server);
   `key=value` overrides or adds keys (a value starting with `[` is raw YAML, else a string).
   The launcher is pointed at it with `HARDEN_INVENTORY`, and at `.work/state` with `HARDEN_STATE_DIR`.
+  By default the optional hardening is off (`os_baseline_upgrade_packages`, the two
+  `os_baseline_require_*`, and the five `*_enabled` toggles are all `false`), so scenarios 10 to 30
+  stay fast and focused; scenario 40 switches roles on explicitly.
+- `e2e_write_secrets_vault <password> key=value ...` writes `.work/secrets.yml` (the launcher is
+  pointed at it with `HARDEN_SECRETS`; without the file there are no secrets) encrypted with
+  `ansible-vault` inside the runner image. The vault password reaches the launcher as
+  `HARDEN_VAULT_PASSWORD` from the caller's environment. Never create a `secrets.yml` in the repo
+  root for a test.
 - `e2e_reset_target [base_image]` also takes a base image (default `ubuntu:24.04`, one image tag per
   base) and wipes `.work/state`, since a fresh server has no launcher state and new host keys.
 
@@ -94,6 +103,17 @@ swallow the caller's stdin (for example inside a `while read` loop).
   `e2e_reset_target` recreates a container, not a machine.
 - Kernel-level behaviour that differs from a VM: the target shares the Docker host kernel
   (privileged container), so sysctl, modules, AppArmor and auditd results reflect that kernel.
+  Found on Docker Desktop (WSL2 kernel), each by trying it on the target:
+  - `auditd` cannot run: it exits with "Error sending status request (Operation not permitted)" and
+    "Unable to set initial audit startup state to 'enable', exiting" (the audit subsystem is not
+    namespaced). Scenario 40 leaves `auditd_enabled` false; that role is not exercised here.
+  - AppArmor is absent (`/sys/module/apparmor/parameters/enabled` is `N`), so
+    `os_baseline_require_apparmor` is false in the harness.
+  - `systemd-timesyncd` is skipped inside containers (`ConditionVirtualization=!container`) and the
+    clock is then never reported synchronized (`NTPSynchronized=no`), so
+    `os_baseline_require_time_sync` is false in the harness.
+  What does work and is tested: the sysctl keys, `iptables`/`ipset` (CrowdSec's bouncer, fail2ban's
+  ufw action, `DOCKER-USER`), journald, and IPv6 switched off.
 - Tailscale SaaS behaviour. headscale hands out nodes without key expiry by default
   (`Self.KeyExpiry` absent); SaaS sets one for untagged nodes (`e2e_node_expiry` imitates that).
   Device approval, tags and the admin console are not simulated.

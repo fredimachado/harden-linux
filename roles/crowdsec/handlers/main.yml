@@ -1,0 +1,6 @@
+---
+# Acquisition, collections, notification plugins and profiles are read at start.
+- name: Restart CrowdSec
+  ansible.builtin.service:
+    name: crowdsec
+    state: restarted

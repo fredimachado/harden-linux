@@ -1,0 +1,4 @@
+# Managed by {{ managed_prefix }} - do not edit by hand.
+{% for key, value in os_baseline_sysctl.items() %}
+{{ key }} = {{ value }}
+{% endfor %}

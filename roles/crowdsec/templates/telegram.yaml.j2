@@ -1,0 +1,19 @@
+# Managed by {{ managed_prefix }} - do not edit by hand.
+# CrowdSec HTTP plugin -> Telegram Bot API (sendMessage).
+# The Go template blocks are raw so that Ansible's Jinja does not interpret them.
+type: http
+name: telegram
+log_level: info
+group_wait: 30s
+group_threshold: 10
+timeout: 10s
+format: |
+  {
+    "chat_id": "{{ crowdsec_telegram_chat_id }}",
+    "disable_web_page_preview": true,
+    "text": "{{ inventory_hostname }} CrowdSec\n{% raw %}{{ range . }}{{ range .Decisions }}{{ .Value }} -> {{ .Type }} {{ .Duration }}\n{{ .Scenario }}\n{{ end }}{{ end }}{% endraw %}"
+  }
+url: https://api.telegram.org/bot{{ crowdsec_telegram_bot_token }}/sendMessage
+method: POST
+headers:
+  Content-Type: application/json

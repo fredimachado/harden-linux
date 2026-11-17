@@ -8,8 +8,11 @@
 #   HARDEN_SSH_PASSWORD     password for the bootstrap user (--password)
 #   TS_AUTHKEY              Tailscale auth key; empty is fine when the server is already on the tailnet
 #   HARDEN_ADMIN_PASSWORD   console (break-glass) password of the admin account; empty = leave it alone
+# Every run, when secrets.yml (HARDEN_SECRETS, relative to the repository) exists:
+#   HARDEN_VAULT_PASSWORD   password of the file when it is encrypted with ansible-vault
 # The auth key and the password's SHA-512 hash reach Ansible as plain variables through one 0600 vars
-# file on the tmpfs; the clear-text password never does.
+# file on the tmpfs; the clear-text password never does. The vault password reaches Ansible through
+# a 0600 password file on the same tmpfs.
 #
 # Private keys arrive as /keys/bootstrap and /keys/admin (read-only mounts, optional). They are
 # used only through an ssh-agent; no key path is ever handed to Ansible.
@@ -80,6 +83,32 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# --- the optional vault file --------------------------------------------------------------------
+# secrets.yml holds plain variables for the roles (the CrowdSec Telegram and Discord secrets). It is
+# read on every run, since stage 2 runs on every run. Encrypted with ansible-vault or not, it is passed
+# as -e @file; an encrypted one needs its password, asked for like the other secrets.
+args=()
+secrets_rel="${HARDEN_SECRETS:-secrets.yml}"
+secrets_file="/work/$secrets_rel"
+if [ -f "$secrets_file" ]; then
+  args+=(-e "@$secrets_file")
+  IFS= read -r first_line <"$secrets_file" || true
+  case "$first_line" in
+    '$ANSIBLE_VAULT'*)
+      vault_password="${HARDEN_VAULT_PASSWORD:-}"
+      if [ -z "$vault_password" ]; then
+        [ -t 0 ] || die "$secrets_rel is encrypted: set HARDEN_VAULT_PASSWORD, or run the launcher from a terminal so it can ask."
+        read -rsp "Vault password for $secrets_rel: " vault_password
+        echo >&2
+      fi
+      [ -n "$vault_password" ] || die "the vault password is empty"
+      (umask 077 && printf '%s' "$vault_password" >"$secrets/vault-password")
+      unset vault_password
+      args+=(--vault-password-file "$secrets/vault-password")
+      ;;
+  esac
+fi
+
 # Keys: files from a Windows mount are world-readable and ssh refuses them, so each goes through a
 # 0600 copy that exists only while ssh-add reads it.
 agent_started=0
@@ -121,7 +150,6 @@ if [ -n "$tailnet_address" ] && tcp22_answers "$tailnet_address"; then
   mode=later
 fi
 
-args=()
 if [ "$mode" = later ]; then
   info "later run: $host answers on the tailnet at $tailnet_address, skipping stage 1"
   args+=(--skip-tags stage1)
@@ -180,7 +208,7 @@ print(json.dumps({k: v for k, v in vars_.items() if v}))
 fi
 
 # Nothing below needs the environment's secrets, and Ansible's children should not inherit them.
-unset TS_AUTHKEY HARDEN_ADMIN_PASSWORD HARDEN_SSH_PASSWORD
+unset TS_AUTHKEY HARDEN_ADMIN_PASSWORD HARDEN_SSH_PASSWORD HARDEN_VAULT_PASSWORD
 
 # --- run ---------------------------------------------------------------------------------------
 mkdir -p "$state"

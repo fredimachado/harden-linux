@@ -1,0 +1,28 @@
+# Managed by {{ managed_prefix }} - do not edit by hand. The stock profiles, plus the enabled notification channels.
+name: default_ip_remediation
+filters:
+ - Alert.Remediation == true && Alert.GetScope() == "Ip"
+decisions:
+ - type: ban
+   duration: 4h
+{% if crowdsec_notifications | length > 0 %}
+notifications:
+{% for name in crowdsec_notifications %}
+   - {{ name }}
+{% endfor %}
+{% endif %}
+on_success: break
+---
+name: default_range_remediation
+filters:
+ - Alert.Remediation == true && Alert.GetScope() == "Range"
+decisions:
+ - type: ban
+   duration: 4h
+{% if crowdsec_notifications | length > 0 %}
+notifications:
+{% for name in crowdsec_notifications %}
+   - {{ name }}
+{% endfor %}
+{% endif %}
+on_success: break

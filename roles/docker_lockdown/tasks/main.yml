@@ -1,0 +1,28 @@
+---
+# DOCKER-USER rules in ufw's after.rules: containers that publish ports later are not reachable from
+# the public interface. The chain is created by the ufw reload, so this is valid before Docker is
+# installed (nothing jumps to the chain until Docker does).
+- name: Check the public interface is known
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.default_ipv4 is defined
+      - ansible_facts.default_ipv4.interface | default('') | length > 0
+    fail_msg: >-
+      {{ inventory_hostname }}: could not detect the default-route interface (ansible_facts.default_ipv4.interface);
+      the DOCKER-USER rules need it. Set docker_lockdown_enabled: false to skip them.
+    quiet: true
+
+- name: Manage the DOCKER-USER block in after.rules
+  ansible.builtin.blockinfile:
+    path: /etc/ufw/after.rules
+    marker: "# {mark} {{ managed_prefix }} DOCKER-USER"
+    block: "{{ lookup('ansible.builtin.template', 'docker_user_block.j2') }}"
+    owner: root
+    group: root
+    mode: "0640"
+  register: docker_lockdown_block
+
+- name: Reload ufw so the rules take effect
+  community.general.ufw:
+    state: reloaded
+  when: docker_lockdown_block is changed

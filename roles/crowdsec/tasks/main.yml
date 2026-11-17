@@ -1,0 +1,173 @@
+---
+# CrowdSec with the iptables firewall bouncer, the sshd collection, journald acquisition, an
+# allowlist so the tailnet is never banned, and optional Telegram and Discord alerts.
+#
+# sshd's log: a fresh Ubuntu or Debian server logs sshd to the journal only. CrowdSec reads it from
+# there (acquisition source "journalctl"), so rsyslog and /var/log/auth.log are not needed.
+
+# --- the apt repository: signing key and source file, as the official install script writes them,
+# without running that script. The key is kept armored (apt reads a .asc file in signed-by), so gpg
+# is not needed on the server.
+- name: Create the apt keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the CrowdSec signing key
+  ansible.builtin.get_url:
+    url: https://packagecloud.io/crowdsec/crowdsec/gpgkey
+    dest: /etc/apt/keyrings/crowdsec_crowdsec-archive-keyring.asc
+    owner: root
+    group: root
+    mode: "0644"
+  register: crowdsec_apt_key
+
+- name: Add the CrowdSec apt repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/crowdsec_crowdsec.list
+    content: |
+      deb [signed-by=/etc/apt/keyrings/crowdsec_crowdsec-archive-keyring.asc] https://packagecloud.io/crowdsec/crowdsec/any/ any main
+    owner: root
+    group: root
+    mode: "0644"
+  register: crowdsec_apt_source
+
+- name: Install CrowdSec and its firewall bouncer
+  ansible.builtin.apt:
+    name:
+      - crowdsec
+      - crowdsec-firewall-bouncer-iptables
+    state: present
+    update_cache: "{{ crowdsec_apt_source is changed or crowdsec_apt_key is changed }}"
+
+- name: Enable and start CrowdSec
+  ansible.builtin.service:
+    name: crowdsec
+    state: started
+    enabled: true
+
+- name: Enable and start the firewall bouncer
+  ansible.builtin.service:
+    name: "{{ crowdsec_bouncer_unit }}"
+    state: started
+    enabled: true
+
+# --- what CrowdSec reads and detects ------------------------------------------------------------
+- name: List the installed collections
+  ansible.builtin.command: cscli collections list -o raw
+  register: crowdsec_collections
+  changed_when: false
+
+- name: Install the sshd collection
+  ansible.builtin.command: cscli collections install crowdsecurity/sshd
+  when: crowdsec_collections.stdout_lines | select('match', '^crowdsecurity/sshd,') | list | length == 0
+  notify: Restart CrowdSec
+  changed_when: true
+
+- name: Read sshd's log from the journal
+  ansible.builtin.template:
+    src: acquis-sshd.yaml.j2
+    dest: "/etc/crowdsec/acquis.d/{{ managed_prefix }}-sshd.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart CrowdSec
+
+# The package writes its own acquisition for sshd on install; with ours it would read every line twice.
+- name: Remove the acquisition the package generated for sshd
+  ansible.builtin.file:
+    path: /etc/crowdsec/acquis.d/setup.sshd.yaml
+    state: absent
+  notify: Restart CrowdSec
+
+# --- the tailnet is never banned ----------------------------------------------------------------
+# An allowlist (CrowdSec 1.6.8 and later) is checked when a decision is made, whatever its source:
+# CrowdSec's own scenarios, the community blocklist, cscli. A parser whitelist would only cover
+# decisions made from log lines.
+- name: Look for the tailnet allowlist
+  ansible.builtin.command: "cscli allowlists inspect {{ crowdsec_allowlist }} -o json"
+  register: crowdsec_allowlist_current
+  changed_when: false
+  failed_when: false
+
+- name: Create the tailnet allowlist
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - allowlists
+      - create
+      - "{{ crowdsec_allowlist }}"
+      - -d
+      - "Never banned: the tailnet ({{ managed_prefix }})"
+  when: crowdsec_allowlist_current.rc != 0
+  changed_when: true
+
+- name: Work out which tailnet ranges the allowlist lacks
+  ansible.builtin.set_fact:
+    crowdsec_allowlist_missing: >-
+      {{ tailnet_cidrs
+         | difference(((crowdsec_allowlist_current.stdout | from_json)['items'] | map(attribute='value') | list)
+                      if crowdsec_allowlist_current.rc == 0 else []) }}
+
+- name: Put the tailnet ranges on the allowlist
+  ansible.builtin.command:
+    argv: "{{ ['cscli', 'allowlists', 'add', crowdsec_allowlist] + crowdsec_allowlist_missing }}"
+  when: crowdsec_allowlist_missing | length > 0
+  changed_when: true
+
+# --- alerts -------------------------------------------------------------------------------------
+- name: Configure the Telegram notification plugin
+  ansible.builtin.template:
+    src: telegram.yaml.j2
+    dest: /etc/crowdsec/notifications/telegram.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart CrowdSec
+  when: crowdsec_telegram_enabled | bool
+
+- name: Remove the Telegram notification plugin when it is switched off
+  ansible.builtin.file:
+    path: /etc/crowdsec/notifications/telegram.yaml
+    state: absent
+  notify: Restart CrowdSec
+  when: not (crowdsec_telegram_enabled | bool)
+
+- name: Configure the Discord notification plugin
+  ansible.builtin.template:
+    src: discord.yaml.j2
+    dest: /etc/crowdsec/notifications/discord.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart CrowdSec
+  when: crowdsec_discord_enabled | bool
+
+- name: Remove the Discord notification plugin when it is switched off
+  ansible.builtin.file:
+    path: /etc/crowdsec/notifications/discord.yaml
+    state: absent
+  notify: Restart CrowdSec
+  when: not (crowdsec_discord_enabled | bool)
+
+# The stock profiles.yaml, with the enabled channels listed under notifications. Written whole: the
+# stock file has the commented notifications block twice (IP and range profiles), which editing
+# single lines gets wrong.
+- name: Write the CrowdSec profiles
+  ansible.builtin.template:
+    src: profiles.yaml.j2
+    dest: /etc/crowdsec/profiles.yaml
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    crowdsec_notifications: "{{ (['telegram'] if crowdsec_telegram_enabled | bool else []) + (['discord'] if crowdsec_discord_enabled | bool else []) }}"
+  notify: Restart CrowdSec
+
+- name: Apply the CrowdSec configuration
+  ansible.builtin.meta: flush_handlers

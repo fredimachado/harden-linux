@@ -63,3 +63,27 @@
     fail_msg: "{{ inventory_hostname }}: public_ports entry '{{ item }}' is not a port such as \"443/tcp\" (1-65535, tcp or udp)."
     quiet: true
   loop: "{{ public_ports }}"
+
+# The CrowdSec alert channels need their secrets (plain variables from secrets.yml or -e). A channel
+# switched on without them is refused here, before anything reaches the server.
+- name: Check the CrowdSec Telegram secrets
+  ansible.builtin.assert:
+    that: lookup('ansible.builtin.vars', item, default='') | string | trim | length > 0
+    fail_msg: >-
+      {{ inventory_hostname }}: crowdsec_telegram_enabled is true but {{ item }} is not set. Put it in secrets.yml
+      (see secrets.yml.example) or pass it with -e, or set crowdsec_telegram_enabled: false.
+    quiet: true
+  loop:
+    - crowdsec_telegram_bot_token
+    - crowdsec_telegram_chat_id
+  when: (crowdsec_enabled | bool) and (crowdsec_telegram_enabled | bool)
+
+- name: Check the CrowdSec Discord secret
+  ansible.builtin.assert:
+    that: lookup('ansible.builtin.vars', 'crowdsec_discord_webhook_url', default='') | string is match('^https://discord(app)?\.com/api/webhooks/')
+    fail_msg: >-
+      {{ inventory_hostname }}: crowdsec_discord_enabled is true but crowdsec_discord_webhook_url is not set or is not
+      a Discord webhook URL (https://discord.com/api/webhooks/...). Put it in secrets.yml (see secrets.yml.example)
+      or pass it with -e, or set crowdsec_discord_enabled: false.
+    quiet: true
+  when: (crowdsec_enabled | bool) and (crowdsec_discord_enabled | bool)
