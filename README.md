@@ -2,6 +2,8 @@
 
 An Ansible playbook, run from a Docker container by a small launcher. It takes a fresh Linux server, joins it to your Tailscale tailnet, proves that SSH over the tailnet works with your admin key, and only then closes the public ports. If the run is not confirmed, a rollback timer reopens the public door.
 
+New to this tool? Start with the [beginner's guide](docs/guide.md), a walk-through from a fresh server to a hardened one. This README is the reference.
+
 ## What it does
 
 The server has two doors. The public door is SSH on the server's public address, used for first contact. The tailnet door is SSH over Tailscale, used from then on. The run moves access from the first door to the second, and closes the first only after the second has been proven.
@@ -99,7 +101,7 @@ At the end, SSH accepts keys only, over the tailnet. Public traffic reaches only
    .\harden.ps1 web1 -TailnetAddress 100.x.y.z
    ```
 
-   A later run skips stage 1 and runs stages 2 and 3 over the tailnet as the admin. If the address is known but does not answer, the run stops with a message. Adding `--password` or `--key` makes it a first run over the public address instead. Keep `.state/`; without it you must pass `--tailnet-address` each time.
+   A later run skips stage 1 and runs stages 2 and 3 over the tailnet as the admin. If the address is known but does not answer, the run stops with a message. Adding `--password` or `--key` takes effect only then: stage 1 runs again over the public address. When the known address answers, the run is a later run regardless of those options. To force a first run against a server whose tailnet address answers (for example to install a corrected admin key), delete `.state/<host>.json` and run the first-run command again. Keep `.state/`; without it you must pass `--tailnet-address` each time.
 
 ## Tailscale auth key
 
