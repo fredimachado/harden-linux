@@ -42,10 +42,12 @@ ssh_running_config_record: "{{ managed_state_dir }}/sshd-running-config"
 # true keeps port forwarding and remote editors working over SSH.
 ssh_allow_tcp_forwarding: false
 
-# Time span (systemd syntax) after which an unconfirmed lockdown is rolled back to the stage 1 state.
+# Time span (systemd syntax) after which an unconfirmed lockdown is rolled back: to the stage 1 state on a
+# server that was never confirmed, to the lockdown it had when the run started on a confirmed one.
 rollback_timer_delay: 15m
 rollback_timer_unit: "{{ managed_prefix }}-rollback"
-# Written by stage 3 once the lockdown is verified. A server that has it is never re-armed.
+# Written by stage 3 once the lockdown is verified. Every run arms the timer; on a server that has this
+# marker the rollback restores the confirmed lockdown instead of opening the server.
 lockdown_confirmed_marker: "{{ managed_state_dir }}/lockdown-confirmed"
 
 # The account that must have a console password, for when SSH and the tailnet both fail.
