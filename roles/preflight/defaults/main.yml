@@ -1,6 +1,10 @@
 ---
 # The one place that says which distributions are supported: name -> versions.
+# A version is listed if and only if its part of tests/e2e/scenarios/50-distributions.sh passes.
 preflight_supported_distributions:
   Ubuntu:
     - "22.04"
     - "24.04"
+  Debian:
+    - "12"
+    - "13"

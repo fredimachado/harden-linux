@@ -1,23 +1,36 @@
 # Thin launcher: builds the runner image and runs runner/entrypoint.sh in it. All logic lives there.
-#   .\harden.ps1 <host> [-Password | -Key PATH] [-AdminKey PATH] [-TailnetAddress IP] [-- <ansible-playbook args>]
-# Works in PowerShell 7 and Windows PowerShell 5.1.
+#   .\harden.ps1 <host> [-Password | -Key PATH] [-AdminKey PATH] [-TailnetAddress IP] [-AnsibleArgs '<ansible-playbook args>']
+# Works in PowerShell 7 and Windows PowerShell 5.1, typed at a prompt or run as `pwsh -File harden.ps1 ...`.
+#
+# -AnsibleArgs is ONE string of shell-style words (whitespace separates them, single or double quotes
+# group one), handed to ansible-playbook:  -AnsibleArgs '-e x=1 --tags stage1'
+# A literal "--" is not supported: PowerShell rejects it under -File ("parameter name '' is
+# ambiguous"), and short options such as -e are ambiguous with -ErrorAction. One string behaves the
+# same in every invocation.
 param(
     [Parameter(Position = 0)][string]$HostName,
     [switch]$Password,
     [string]$Key,
     [string]$AdminKey,
     [string]$TailnetAddress,
-    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
+    [string]$AnsibleArgs
 )
 
 function Stop-Harden($Message) { [Console]::Error.WriteLine("harden.ps1: $Message"); exit 1 }
 
-if (-not $HostName) { Stop-Harden 'usage: .\harden.ps1 <host> [-Password | -Key PATH] [-AdminKey PATH] [-TailnetAddress IP] [-- <ansible-playbook args>]' }
+# Shell-style words: split on whitespace, a quoted stretch ('...' or "...") is part of one word.
+function Split-Words([string]$Text) {
+    foreach ($match in [regex]::Matches($Text, '(?:"[^"]*"|''[^'']*''|\S)+')) {
+        $match.Value -replace '"([^"]*)"|''([^'']*)''', '$1$2'
+    }
+}
+
+if (-not $HostName) { Stop-Harden "usage: .\harden.ps1 <host> [-Password | -Key PATH] [-AdminKey PATH] [-TailnetAddress IP] [-AnsibleArgs '<ansible-playbook args>']" }
 
 $entry = @($HostName)
 if ($Password) { $entry += '--password' }
 if ($TailnetAddress) { $entry += @('--tailnet-address', $TailnetAddress) }
-if ($Rest) { $entry += '--'; $entry += @($Rest | Where-Object { $_ -ne '--' }) }
+if ($AnsibleArgs) { $entry += '--'; $entry += @(Split-Words $AnsibleArgs) }
 
 $mounts = @('-v', "${PSScriptRoot}:/work")
 if ($Key) {

@@ -363,6 +363,19 @@ e2e_write_secrets_vault() {
 # Docker-friendly absolute path of an existing file.
 _e2e_native_file() { printf '%s/%s' "$(_e2e_native "$(dirname "$1")")" "$(basename "$1")"; }
 
+# The arguments as one string of shell-style words (what harden.ps1's -AnsibleArgs takes): a word
+# with whitespace is put in single quotes.
+_e2e_ps1_words() {
+  local word words=()
+  for word in "$@"; do
+    case "$word" in
+      *[[:space:]]*) word="'$word'" ;;
+    esac
+    words+=("$word")
+  done
+  printf '%s' "${words[*]}"
+}
+
 # Run the real launcher from the repo root against the harness. Arguments are harden.sh's
 # (--password, --key P, --admin-key P, --tailnet-address IP, -- extra...). With E2E_LAUNCHER=ps1
 # they are translated for harden.ps1 and run under pwsh instead. Output and exit status are the
@@ -384,8 +397,9 @@ e2e_harden() {
         --key) cmd+=(-Key "$(_e2e_native_file "$2")") && shift ;;
         --admin-key) cmd+=(-AdminKey "$(_e2e_native_file "$2")") && shift ;;
         --tailnet-address) cmd+=(-TailnetAddress "$2") && shift ;;
-        # pwsh refuses a bare "--" ("parameter name '' is ambiguous"); harden.ps1 puts it back itself
-        --) shift && cmd+=("$@") && break ;;
+        # pwsh -File refuses a bare "--" ("parameter name '' is ambiguous"), and "-e" is ambiguous with
+        # -ErrorAction: harden.ps1 takes the extra arguments as ONE string, -AnsibleArgs '<words>'.
+        --) shift && cmd+=(-AnsibleArgs "$(_e2e_ps1_words "$@")") && break ;;
         *) cmd+=("$1") ;;
       esac
       shift

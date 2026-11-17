@@ -75,9 +75,14 @@ fi
 [ -d /dev/shm ] || die "/dev/shm is not available; refusing to handle secrets without a tmpfs"
 secrets="$(mktemp -d /dev/shm/harden.XXXXXX)"
 chmod 0700 "$secrets"
+state_top="" # the topmost state directory this run may have created (set before the mkdir below)
 cleanup() {
   [ -z "${SSH_AGENT_PID:-}" ] || kill "$SSH_AGENT_PID" 2>/dev/null || true
   rm -rf "$secrets"
+  # The container runs as root; on a Linux host that would leave root-owned files in the user's
+  # checkout. Everything under the state directory goes to the owner of /work. On Docker Desktop
+  # (Windows and macOS mounts) the chown has no effect.
+  [ -z "$state_top" ] || chown -R --reference=/work "$state_top" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -135,13 +140,17 @@ if [ -z "$tailnet_address" ] && [ -f "$state/$host.json" ]; then
     die "cannot read the state file $state_rel/$host.json"
 fi
 
+# Up to 3 attempts, 5 s each, 2 s apart: the first packets on a cold tailnet path can be lost.
 tcp22_answers() {
   python3 -I -c '
-import socket, sys
-try:
-    socket.create_connection((sys.argv[1], 22), timeout=5).close()
-except OSError:
-    sys.exit(1)
+import socket, sys, time
+for attempt in range(3):
+    try:
+        socket.create_connection((sys.argv[1], 22), timeout=5).close()
+        sys.exit(0)
+    except OSError:
+        time.sleep(2)
+sys.exit(1)
 ' "$1"
 }
 
@@ -211,6 +220,8 @@ fi
 unset TS_AUTHKEY HARDEN_ADMIN_PASSWORD HARDEN_SSH_PASSWORD HARDEN_VAULT_PASSWORD
 
 # --- run ---------------------------------------------------------------------------------------
+state_top="$state"
+while [ ! -e "$(dirname "$state_top")" ]; do state_top="$(dirname "$state_top")"; done # mkdir -p may create parents
 mkdir -p "$state"
 # Host keys live in the state dir. Fresh connections (no ControlMaster) are ansible.cfg's ssh_args;
 # Ansible appends these to them.

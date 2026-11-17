@@ -1,6 +1,15 @@
 ---
 # The admin account: user, console (break-glass) password, sudo, authorized key.
 # Does not touch sshd; that is the lockdown's job, after the gate has proved this account works.
+
+# A stock Debian server has no sudo, and stages 2 and 3 run as the admin with sudo.
+- name: Make sure sudo is installed
+  ansible.builtin.apt:
+    name: sudo
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
 - name: Create the admin user
   vars:
     admin_user_has_password: "{{ (admin_password_hash | default('')) | length > 0 }}"

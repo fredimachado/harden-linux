@@ -1,14 +1,16 @@
 // Managed by {{ managed_prefix }} - security origins only; no automatic reboot.
-Unattended-Upgrade::Allowed-Origins {
 {% if ansible_facts.distribution == 'Ubuntu' %}
+Unattended-Upgrade::Allowed-Origins {
         "${distro_id}:${distro_codename}-security";
         "${distro_id}ESMApps:${distro_codename}-apps-security";
         "${distro_id}ESM:${distro_codename}-infra-security";
-{% else %}
-        // Debian: not exercised yet (the playbook only runs on Ubuntu until the Debian pass).
-        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
-{% endif %}
 };
+{% else %}
+// Debian: its security archive is told apart by codename and label, not by suite (stable-security).
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+{% endif %}
 Unattended-Upgrade::Package-Blacklist {
 };
 Unattended-Upgrade::Automatic-Reboot "false";
