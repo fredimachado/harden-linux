@@ -10,6 +10,7 @@ UNIT=harden-linux-rollback
 STATE=/var/lib/harden-linux
 DROPIN=/etc/ssh/sshd_config.d/00-harden-linux-hardening.conf
 CLOUD_INIT=/etc/ssh/sshd_config.d/50-cloud-init.conf
+SNAP=$STATE/rollback-snapshot
 BG_NAME=harden-e2e-bg
 
 # Secrets of a first run come from the environment, as for a user.
@@ -27,6 +28,45 @@ wait_for_rollback() {
     sleep 1
   done
   fail "the rollback did not run within $1 seconds"
+}
+# The ufw rules as the user sees them, and the files they live in: what a rollback must give back.
+ufw_rules() { e2e_target sh -c 'ufw status 2>/dev/null' || true; }
+ufw_files() { e2e_target sh -c 'cd / && sha256sum etc/ufw/user.rules etc/ufw/user6.rules etc/ufw/after.rules etc/default/ufw'; }
+assert_not_rolled_back() { # $1: what the caller was about to look at
+  on_target ! -e "$STATE/rolled-back" || fail "the rollback fired before $1 (delay too short for this host?)"
+}
+# Run the launcher in the background, cut the control machine off from the tailnet as soon as the
+# rollback timer is armed, and wait for the run to end. Secrets come from the caller's environment.
+run_cut_after_arming() { # launcher arguments
+  local bg_log="$E2E_WORK/bg.log" bg_rc="$E2E_WORK/bg.rc" bg_pid
+  rm -f "$bg_log" "$bg_rc"
+  (
+    rc=0
+    out="$(E2E_HARDEN_DOCKER_ARGS="--name $BG_NAME" e2e_harden "$@" 2>&1)" || rc=$?
+    printf '%s\n' "$out" >"$bg_log"
+    echo "$rc" >"$bg_rc"
+  ) &
+  bg_pid=$!
+  for _ in $(seq 1 600); do
+    [ "$(timer_state)" = active ] && break
+    [ ! -e "$bg_rc" ] || { cat "$bg_log"; fail "the run ended before it armed the rollback timer"; }
+    sleep 0.5
+  done
+  [ "$(timer_state)" = active ] || fail "the rollback timer was never armed"
+  e2e_block_control_machine
+  # A run cut off from its server must not hang (ansible.cfg's ServerAlive options): it ends well
+  # before the timer has to be waited for twice. If it does hang, stop it so the scenario can report it.
+  for _ in $(seq 1 120); do
+    [ -e "$bg_rc" ] && break
+    sleep 1
+  done
+  if [ ! -e "$bg_rc" ]; then
+    docker rm -f "$BG_NAME" >/dev/null 2>&1 || true
+    wait "$bg_pid" || true
+    fail "the run did not end within 120 s of the tailnet being cut"
+  fi
+  wait "$bg_pid" || true
+  [ "$(cat "$bg_rc")" -ne 0 ] || { cat "$bg_log"; fail "a run cut off from the server exited 0"; }
 }
 first_run() { # first run with everything a first run needs; extra args go to the launcher
   TS_AUTHKEY="$(e2e_authkey)" HARDEN_ADMIN_PASSWORD="$ADMIN_PASSWORD" harden target --password "$@"
@@ -74,9 +114,12 @@ harden target
 succeeded "second run"
 grep -qF 'later run' <<<"$out" || { echo "$out"; fail "later run not announced"; }
 grep -qF 'changed=0' <<<"$out" || { echo "$out"; fail "second run changed something"; }
-[ "$(timer_state)" != active ] || fail "a confirmed server was re-armed"
+# every run arms the timer; on a confirmed server it is armed and cancelled within the same run
+[ "$(timer_state)" != active ] || fail "the timer of a later run was not cancelled"
+on_target ! -e "$SNAP" || fail "a rollback snapshot is left behind after a confirmed run"
+on_target ! -e "$STATE/rolled-back" || fail "a rolled-back marker appeared"
 assert_locked
-pass "second run: later run, changed=0, not re-armed"
+pass "second run: later run, changed=0, timer cancelled, no snapshot left behind"
 
 # 3. dropping a public port closes it
 e2e_write_inventory 'public_ports=[]'
@@ -100,6 +143,108 @@ grep -qF 'Permission denied' <<<"$pw_out" || fail "root login was not refused: $
 pw_out="$(e2e_tailnet_ssh_password deploy "$ADMIN_PASSWORD" true 2>&1)" && fail "password login as deploy works after the run"
 assert_locked
 pass "sshd running behind its files: the run restarts it, root/password refused again"
+
+# 3c. a later run that is not confirmed is rolled back to the CONFIRMED lockdown, not opened to the
+# stage 1 state. The snapshot the run took when it armed the timer is what comes back.
+e2e_write_inventory 'public_ports=["443/tcp"]'
+harden target
+succeeded "confirmed server, 443 only"
+assert_public_port_open 443
+assert_public_port_closed 8080
+ufw_before="$(ufw_rules)"
+files_before="$(ufw_files)"
+dropin_before="$(e2e_target sha256sum "$DROPIN")"
+e2e_write_inventory 'public_ports=["443/tcp","8080/tcp"]' ssh_allow_tcp_forwarding=true rollback_timer_delay=120s
+harden target -- --skip-tags stage3
+succeeded "later run, not confirmed"
+assert_not_rolled_back "looking at the changed state"
+[ "$(timer_state)" = active ] || fail "no rollback timer is armed after a later run on a confirmed server"
+on_target -e "$SNAP/complete" || fail "no complete rollback snapshot while the timer is armed"
+assert_public_port_open 8080
+assert_public_port_open 443
+assert_public_ssh_closed
+e2e_target sshd -T | grep -qx 'allowtcpforwarding yes' || fail "the changed drop-in is not in force"
+assert_not_rolled_back "the checks of the changed state finished"
+echo "  --- ufw before the run:"
+sed 's/^/      /' <<<"$ufw_before"
+echo "  --- ufw during the unconfirmed run:"
+ufw_rules | sed 's/^/      /'
+wait_for_rollback 200
+echo "  --- ufw after the rollback:"
+ufw_rules | sed 's/^/      /'
+echo "  --- state dir after the rollback: $(e2e_target ls "$STATE" | tr '\n' ' ')"
+assert_public_port_closed 8080
+assert_public_port_open 443
+assert_public_ssh_closed
+pw_out="$(e2e_tailnet_ssh_password root "$E2E_ROOT_PASSWORD" true 2>&1)" && fail "root/password over the tailnet works after the rollback"
+grep -qF 'Permission denied' <<<"$pw_out" || fail "root login was not refused: $pw_out"
+e2e_target sshd -T | grep -qx 'allowtcpforwarding no' || fail "sshd does not run the confirmed drop-in after the rollback"
+assert_locked
+on_target -e "$STATE/lockdown-confirmed" || fail "the rollback of a confirmed server removed lockdown-confirmed"
+on_target ! -e "$SNAP" || fail "the snapshot is still there after the rollback"
+[ "$(timer_state)" != active ] || fail "the timer is still active after it fired"
+[ "$(ufw_rules)" = "$ufw_before" ] || fail "the ufw rules are not the confirmed ones"
+[ "$(ufw_files)" = "$files_before" ] || fail "/etc/ufw is not the confirmed one"
+[ "$(e2e_target sha256sum "$DROPIN")" = "$dropin_before" ] || fail "the sshd drop-in is not the confirmed one"
+[ "$(e2e_target cat "$STATE/public-ports")" = "443/tcp" ] || fail "public-ports is not the confirmed one"
+pass "later run not confirmed: rolled back to the confirmed lockdown (8080 closed, 443 open, 22 closed, forwarding off, still confirmed)"
+
+# 3d. the run after that rollback
+e2e_write_inventory 'public_ports=["443/tcp"]'
+harden target
+succeeded "run after the rollback of a confirmed server"
+on_target ! -e "$STATE/rolled-back" || fail "stale rolled-back marker"
+[ "$(timer_state)" != active ] || fail "timer active after the run"
+on_target ! -e "$SNAP" || fail "snapshot left behind"
+grep -qF 'changed=1' <<<"$out" || { echo "$out"; fail "expected exactly one change (removing the rolled-back marker)"; }
+assert_locked
+assert_public_port_open 443
+pass "run after the rollback: changed=1 (the marker), timer and snapshot gone"
+
+# 3e. the tailnet is cut during a later run on a confirmed server: the last confirmed state comes back
+# and the public door stays closed.
+e2e_write_inventory 'public_ports=["443/tcp","8080/tcp"]' rollback_timer_delay=60s
+ufw_before="$(ufw_rules)"
+run_cut_after_arming target
+wait_for_rollback 90
+assert_public_ssh_closed
+assert_public_port_closed 8080
+assert_public_port_open 443
+on_target -e "$STATE/lockdown-confirmed" || fail "the rollback removed lockdown-confirmed"
+on_target ! -e "$SNAP" || fail "the snapshot is still there after the rollback"
+[ "$(ufw_rules)" = "$ufw_before" ] || fail "the ufw rules are not the confirmed ones"
+e2e_unblock_control_machine
+assert_locked
+pass "tailnet cut during a later run: rolled back to the confirmed lockdown, public 22 still closed, tailnet ssh works"
+e2e_write_inventory 'public_ports=["443/tcp"]'
+harden target
+succeeded "rerun after the cut later run"
+on_target ! -e "$STATE/rolled-back" || fail "stale rolled-back marker"
+
+# 3f. a run cut before it confirmed, then another run before the timer fires: the snapshot stays the
+# last confirmed state, not the half-changed state the first run left. Nothing to race: both runs end
+# well inside the delay, and the check reads a file.
+e2e_write_inventory 'public_ports=["443/tcp","8080/tcp"]' rollback_timer_delay=150s
+ufw_before="$(ufw_rules)"
+harden target -- --skip-tags stage3
+succeeded "first unconfirmed run"
+e2e_write_inventory 'public_ports=["443/tcp","8080/tcp","9090/tcp"]' rollback_timer_delay=150s
+harden target -- --skip-tags stage3
+succeeded "second unconfirmed run"
+assert_not_rolled_back "looking at the snapshot"
+[ "$(timer_state)" = active ] || fail "no timer after the second unconfirmed run"
+snap_ports="$(e2e_target cat "$SNAP/public-ports" | tr '\n' ' ')"
+[ "$snap_ports" = "443/tcp " ] || fail "the snapshot was replaced by a half-changed state: $snap_ports"
+assert_not_rolled_back "the snapshot check finished"
+wait_for_rollback 220
+assert_public_port_closed 8080
+assert_public_port_open 443
+[ "$(ufw_rules)" = "$ufw_before" ] || fail "the ufw rules are not the confirmed ones"
+assert_locked
+pass "two unconfirmed runs in a row: the rollback goes back to the originally confirmed state"
+e2e_write_inventory 'public_ports=[]'
+harden target
+succeeded "run after the double rollback"
 
 # 4. never confirmed: the timer puts the stage 1 state back, and a later run locks again
 e2e_write_inventory rollback_timer_delay=60s # stage 2 itself takes ~25 s after arming; the checks below need the rest
@@ -127,36 +272,7 @@ pass "run after a rollback: re-armed, locked, confirmed, rolled-back marker gone
 # 5. the tailnet is cut during stage 2: the run fails, the timer fires, the server is reachable again
 e2e_write_inventory rollback_timer_delay=45s
 e2e_reset_target
-bg_log="$E2E_WORK/bg.log" bg_rc="$E2E_WORK/bg.rc"
-rm -f "$bg_log" "$bg_rc"
-(
-  rc=0
-  out="$(TS_AUTHKEY="$(e2e_authkey)" HARDEN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-    E2E_HARDEN_DOCKER_ARGS="--name $BG_NAME" e2e_harden target --password 2>&1)" || rc=$?
-  printf '%s\n' "$out" >"$bg_log"
-  echo "$rc" >"$bg_rc"
-) &
-bg_pid=$!
-for _ in $(seq 1 600); do
-  [ "$(timer_state)" = active ] && break
-  [ ! -e "$bg_rc" ] || { cat "$bg_log"; fail "the run ended before it armed the rollback timer"; }
-  sleep 0.5
-done
-[ "$(timer_state)" = active ] || fail "the rollback timer was never armed"
-e2e_block_control_machine
-# A run cut off from its server must not hang (ansible.cfg's ServerAlive options): it ends well
-# before the timer has to be waited for twice. If it does hang, stop it so the scenario can report it.
-for _ in $(seq 1 120); do
-  [ -e "$bg_rc" ] && break
-  sleep 1
-done
-if [ ! -e "$bg_rc" ]; then
-  docker rm -f "$BG_NAME" >/dev/null 2>&1 || true
-  wait "$bg_pid" || true
-  fail "the run did not end within 120 s of the tailnet being cut"
-fi
-wait "$bg_pid" || true
-[ "$(cat "$bg_rc")" -ne 0 ] || { cat "$bg_log"; fail "a run cut off from the server exited 0"; }
+TS_AUTHKEY="$(e2e_authkey)" HARDEN_ADMIN_PASSWORD="$ADMIN_PASSWORD" run_cut_after_arming target --password
 wait_for_rollback 90
 assert_public_ssh_password_works
 on_target ! -e "$STATE/lockdown-confirmed" || fail "a cut run was confirmed"

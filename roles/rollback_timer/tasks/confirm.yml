@@ -8,6 +8,13 @@
     group: root
     mode: "0755"
 
+# Read before the confirmation is written below: on a server that was confirmed already, arming and
+# cancelling the timer within this run leaves nothing changed, and must not be reported as a change.
+- name: Look for the lockdown-confirmed marker
+  ansible.builtin.stat:
+    path: "{{ lockdown_confirmed_marker }}"
+  register: rollback_timer_was_confirmed
+
 - name: Cancel the rollback timer
   ansible.builtin.shell: |
     if systemctl is-active --quiet {{ rollback_timer_unit }}.timer; then
@@ -16,7 +23,14 @@
     fi
     systemctl reset-failed {{ rollback_timer_unit }}.timer {{ rollback_timer_unit }}.service 2>/dev/null || true
   register: rollback_timer_cancel
-  changed_when: "'stopped' in rollback_timer_cancel.stdout"
+  changed_when: "'stopped' in rollback_timer_cancel.stdout and not rollback_timer_was_confirmed.stat.exists"
+
+# The confirmed lockdown is the one in place now; what the rollback would have restored is obsolete.
+- name: Remove the rollback snapshot
+  ansible.builtin.file:
+    path: "{{ rollback_timer_snapshot_dir }}"
+    state: absent
+  changed_when: false
 
 # force: false = written once, so a rerun reports no change.
 - name: Record the confirmed lockdown

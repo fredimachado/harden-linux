@@ -9,8 +9,8 @@ The server has two doors. The public door is SSH on the server's public address,
 1. **Validate.** Checks the inventory values. The server is not contacted.
 2. **Stage 1, public door open.** Creates the admin user (sudo group, passwordless sudo, your public key), installs Tailscale and joins the tailnet. Refuses a node key that expires. Public SSH, including password login, is still fully open at the end of this stage.
 3. **Gate.** From your machine, opens a new key-only SSH login as the admin over the tailnet. If that fails, the run stops with the public door untouched.
-4. **Stage 2, lockdown over the tailnet.** Re-checks the key expiry and the break-glass password. Then upgrades packages, before the timer is armed, because the upgrade can outlast the rollback window and locks nothing. Then arms a rollback timer (15 minutes by default), hardens SSH (keys only, no root, admin only) and sets the firewall: deny incoming by default, allow everything arriving on `tailscale0`, allow `public_ports`. Optional hardening follows.
-5. **Stage 3, verify and confirm.** Runs checks on the server, then checks from your machine that public SSH no longer answers and that the tailnet login still works. If everything passes, the rollback timer is cancelled and a `lockdown-confirmed` marker is written. If the run stops before that, the timer rolls the server back.
+4. **Stage 2, lockdown over the tailnet.** Re-checks the key expiry and the break-glass password. Then upgrades packages, before the timer is armed, because the upgrade can outlast the rollback window and locks nothing. Then arms a rollback timer (15 minutes by default; later runs on a confirmed server arm it too), hardens SSH (keys only, no root, admin only) and sets the firewall: deny incoming by default, allow everything arriving on `tailscale0`, allow `public_ports`. Optional hardening follows.
+5. **Stage 3, verify and confirm.** Runs checks on the server, then checks from your machine that public SSH no longer answers and that the tailnet login still works. If everything passes, the rollback timer is cancelled and a `lockdown-confirmed` marker is written. If the run stops before that, the timer rolls the server back: to the stage 1 state on a server that was never confirmed, to the last confirmed lockdown on one that was.
 
 At the end, SSH accepts keys only, over the tailnet. Public traffic reaches only the ports in `public_ports` (and `41641/udp` when `tailscale_direct_connections` is on). The admin account has passwordless sudo and, if you set one, a console password for break-glass.
 
@@ -213,20 +213,27 @@ The Tailscale auth key and the passwords are held in a tmpfs inside the containe
 
 ### The rollback timer
 
-Before the first lockdown change, stage 2 arms a transient systemd timer named `harden-linux-rollback`, set to `rollback_timer_delay` (15 minutes by default). Stage 3 cancels it once every check has passed.
+Every run that reaches stage 2 arms a transient systemd timer named `harden-linux-rollback`, set to `rollback_timer_delay` (15 minutes by default), before it changes SSH or the firewall. Stage 3 cancels it once every check has passed. What the rollback does depends on whether the server was already confirmed when the run started.
 
-If the timer fires, the rollback script:
+**A server that was never confirmed** (the first lockdown, or the first run after a rollback) goes back to its stage 1 state, with the public door open. The rollback script:
 
 - runs `ufw --force disable`,
 - stops the CrowdSec firewall bouncer,
 - removes the SSH hardening drop-in and restarts sshd,
 - writes the time to `/var/lib/harden-linux/rolled-back`.
 
-The rollback does not revert the rest of stage 2: package upgrades, sysctl and journald settings, IPv6, and the fail2ban, CrowdSec and auditd installs stay. After a rollback the public door is open again, and SSH returns to the configuration it had before the lockdown.
+**A server that was already confirmed** (`/var/lib/harden-linux/lockdown-confirmed` exists) is not opened. When the run arms the timer it first saves a snapshot of the lockdown in `/var/lib/harden-linux/rollback-snapshot`: the SSH drop-in (or its absence), `/etc/ufw` and `/etc/default/ufw` (the rules, `after.rules` with the `DOCKER-USER` block, the IPv6 setting), and the `public-ports` list. If the timer fires, the rollback script:
 
-A server with a confirmed lockdown is never re-armed. Once `/var/lib/harden-linux/lockdown-confirmed` exists, a run applies stage 2 without a rollback timer, so a later run that breaks access has nothing to roll it back. To undo a lockdown by hand and get a timer back on the next run, see [If you are locked out](#if-you-are-locked-out).
+- puts the saved SSH drop-in back and restarts sshd,
+- puts the saved `/etc/ufw` and `/etc/default/ufw` back, so rules the run added are gone, and runs `ufw reload`. The firewall is never disabled,
+- puts the saved `public-ports` back,
+- deletes the snapshot and writes the time to `/var/lib/harden-linux/rolled-back`.
 
-After an automatic rollback, the next run arms a new timer and runs stages 2 and 3 again. A run that confirms removes the `rolled-back` marker.
+`lockdown-confirmed` stays, the public door stays closed, and the tailnet login that the gate proved at the start of the run keeps working. If a run is cut off before it confirms and the next run starts before the timer fires, the next run keeps the original snapshot, the last state that was actually confirmed, instead of saving the half-changed one.
+
+The snapshot covers the SSH drop-in and the firewall. The rest of stage 2 is not reverted in either case: package upgrades, sysctl and journald settings, IPv6 in the kernel, and the fail2ban, CrowdSec and auditd installs and configuration stay. Bans that fail2ban added to the firewall after the snapshot go with the restored rules.
+
+After an automatic rollback, the next run arms a new timer and runs stages 2 and 3 again. A run that confirms removes the `rolled-back` marker and the snapshot. On a confirmed server that changes nothing, the timer is armed and cancelled within the run and leaves nothing behind.
 
 ### Checking the server
 
@@ -241,6 +248,7 @@ It prints an OK or FAIL line for each check, and exits non-zero if any check fai
 | `/usr/local/sbin/harden-linux-verify` | The on-host checks. Run with `sudo`. |
 | `/var/lib/harden-linux/lockdown-confirmed` | Timestamp, written once when stage 3 confirms the lockdown. |
 | `/var/lib/harden-linux/rolled-back` | Timestamp of the last automatic rollback. Removed when a run confirms. |
+| `/var/lib/harden-linux/rollback-snapshot/` | The confirmed SSH drop-in and firewall, saved while a run on a confirmed server is unconfirmed. Used by that run's rollback, removed when it confirms or rolls back. |
 | `/var/lib/harden-linux/tailnet-ipv4` | The server's tailnet address. |
 | `/var/lib/harden-linux/public-ports` | The ports the firewall allowed on the last run. |
 | `/etc/ssh/sshd_config.d/00-harden-linux-hardening.conf` | The SSH hardening drop-in. |
@@ -249,21 +257,21 @@ It prints an OK or FAIL line for each check, and exits non-zero if any check fai
 
 Use the provider's web console. Log in as `break_glass_user` (by default the admin account) with its console password. The run checks that this account has a usable password in stage 2 and again in `verify`. Set it on the first run, with `HARDEN_ADMIN_PASSWORD` or the prompt. If the account has none, set one on the server with `sudo passwd <user>`.
 
-To undo the lockdown by hand, run the steps the rollback runs, then remove the confirmation marker:
+To undo the lockdown by hand, run the steps the rollback of a never-confirmed server runs:
 
 ```bash
 sudo ufw disable
 sudo systemctl stop crowdsec-firewall-bouncer
 sudo rm /etc/ssh/sshd_config.d/00-harden-linux-hardening.conf
 sudo /usr/local/sbin/harden-linux-restart-sshd
-sudo rm -f /var/lib/harden-linux/lockdown-confirmed
 ```
 
-The first four commands open the server the same way a rollback does. The fifth removes the `lockdown-confirmed` marker. With the marker removed, the next run arms a new rollback timer, as a first lockdown does. If you leave the marker in place, the next run arms no timer. Find the cause, then run the launcher again.
+These commands open the server the same way that rollback does. Every run arms a rollback timer, so nothing else needs resetting. Find the cause, then run the launcher again.
 
 ## Re-running and changing things
 
 - Running the launcher again is idempotent: it converges on the same state. The test harness checks that a second run changes nothing.
+- A later run is protected by the rollback timer like the first one. If you change `public_ports` or the SSH drop-in and the run does not confirm, the server returns to the lockdown it had before the run. See [The rollback timer](#the-rollback-timer).
 - Changing `public_ports` and running again reconciles the firewall. Ports that are added are opened, and ports that are no longer listed are closed. The list is kept in `/var/lib/harden-linux/public-ports`.
 - Turning a role off, for example `fail2ban_enabled: false`, skips it on later runs. It does not uninstall or stop it, and `verify` no longer checks it.
 - Join settings such as `tailscale_login_server` take effect only when the node joins. See [Tailscale auth key](#tailscale-auth-key).

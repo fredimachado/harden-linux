@@ -1,3 +1,6 @@
 ---
 rollback_timer_script: "/usr/local/sbin/{{ rollback_timer_unit }}"
 rollback_timer_rolled_back_marker: "{{ managed_state_dir }}/rolled-back"
+# What the rollback of a confirmed server restores: the lockdown configuration as it was when the run
+# started. Exists only while a run on a confirmed server is unconfirmed.
+rollback_timer_snapshot_dir: "{{ managed_state_dir }}/rollback-snapshot"

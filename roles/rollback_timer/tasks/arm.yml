@@ -1,52 +1,78 @@
 ---
-# Arms a timed rollback before the first lockdown: if stage 3 does not cancel it in time, the server
-# goes back to its stage 1 state. A server that has completed a confirmed lockdown is never re-armed.
+# Arms a timed rollback before every lockdown change, first run or later: if stage 3 does not cancel it
+# in time, the rollback script puts the server back.
+#   Not yet confirmed (first lockdown, or after a rollback): the stage 1 state, the public door open.
+#   Already confirmed: the lockdown as it is now (the state the gate has just proven reachable over the
+#   tailnet), the public door closed. That state is saved here, once, in a snapshot.
+# On a confirmed server the timer is armed and cancelled within one run and changes nothing: its
+# tasks report no change there, so a rerun with nothing to do still ends with changed=0.
 - name: Look for the lockdown-confirmed marker
   ansible.builtin.stat:
     path: "{{ lockdown_confirmed_marker }}"
   register: rollback_timer_confirmed
 
-- name: Arm the timer
-  when: not rollback_timer_confirmed.stat.exists
-  block:
-    - name: Create the state directory
-      ansible.builtin.file:
-        path: "{{ managed_state_dir }}"
-        state: directory
-        owner: root
-        group: root
-        mode: "0755"
+- name: Create the state directory
+  ansible.builtin.file:
+    path: "{{ managed_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
 
-    # The rollback restarts sshd through the same script ssh_hardening uses.
-    - name: Install the sshd restart script
-      ansible.builtin.import_role:
-        name: ssh_hardening
-        tasks_from: restart_helper
+# The rollback restarts sshd through the same script ssh_hardening uses.
+- name: Install the sshd restart script
+  ansible.builtin.import_role:
+    name: ssh_hardening
+    tasks_from: restart_helper
 
-    - name: Install the rollback script
-      ansible.builtin.template:
-        src: rollback.sh.j2
-        dest: "{{ rollback_timer_script }}"
-        owner: root
-        group: root
-        mode: "0700"
+- name: Install the rollback script
+  ansible.builtin.template:
+    src: rollback.sh.j2
+    dest: "{{ rollback_timer_script }}"
+    owner: root
+    group: root
+    mode: "0700"
 
-    # The unit may still be active (an interrupted run) or dead/failed after it fired; a failed
-    # transient unit keeps its name until it is reset, which would make systemd-run refuse.
-    - name: Clear any previous instance of the rollback unit
-      ansible.builtin.shell: |
-        systemctl stop {{ rollback_timer_unit }}.timer {{ rollback_timer_unit }}.service 2>/dev/null
-        systemctl reset-failed {{ rollback_timer_unit }}.timer {{ rollback_timer_unit }}.service 2>/dev/null
-        true
-      changed_when: false
+# First, so that nothing can fire from here on: a pending timer of an earlier cut run would otherwise be
+# able to fire between the snapshot decision below and the new timer, restore and delete the snapshot, and
+# leave this run armed on a confirmed server without one (its rollback would then open the public door).
+# The unit may still be active (an interrupted run) or dead/failed after it fired; a failed
+# transient unit keeps its name until it is reset, which would make systemd-run refuse.
+- name: Clear any previous instance of the rollback unit
+  ansible.builtin.shell: |
+    systemctl stop {{ rollback_timer_unit }}.timer {{ rollback_timer_unit }}.service 2>/dev/null
+    systemctl reset-failed {{ rollback_timer_unit }}.timer {{ rollback_timer_unit }}.service 2>/dev/null
+    true
+  changed_when: false
 
-    # AccuracySec: without it systemd may fire up to a minute late.
-    - name: Start the rollback timer
-      ansible.builtin.command:
-        argv:
-          - systemd-run
-          - "--on-active={{ rollback_timer_delay }}"
-          - --timer-property=AccuracySec=1s
-          - "--unit={{ rollback_timer_unit }}"
-          - "{{ rollback_timer_script }}"
-      changed_when: true
+# Invariant: when the timer below is armed on a confirmed server, a complete snapshot exists.
+# Taken if and only if the server is confirmed and no complete snapshot exists. A complete one means an
+# earlier run on this server was cut before it confirmed and its timer has not fired yet: keep it, it is
+# the last state that was actually confirmed, and the server is now half changed. "complete" is written
+# last, so a snapshot cut off half way is ignored and replaced.
+- name: Snapshot the confirmed lockdown
+  when: rollback_timer_confirmed.stat.exists
+  ansible.builtin.shell: |
+    set -eu
+    snap={{ rollback_timer_snapshot_dir }}
+    [ -e "$snap/complete" ] && exit 0
+    rm -rf "$snap"
+    install -d -m 0700 "$snap"
+    [ ! -e {{ ssh_hardening_dropin }} ] || cp -p {{ ssh_hardening_dropin }} "$snap/sshd-dropin"
+    tar -C / -cpf "$snap/ufw.tar" etc/ufw etc/default/ufw
+    [ ! -e {{ ufw_applied_ports_file }} ] || cp -p {{ ufw_applied_ports_file }} "$snap/public-ports"
+    touch "$snap/complete"
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+# AccuracySec: without it systemd may fire up to a minute late.
+- name: Start the rollback timer
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - "--on-active={{ rollback_timer_delay }}"
+      - --timer-property=AccuracySec=1s
+      - "--unit={{ rollback_timer_unit }}"
+      - "{{ rollback_timer_script }}"
+  changed_when: not rollback_timer_confirmed.stat.exists
