@@ -99,6 +99,28 @@ Three helpers change what the tailnet does, for the cases that need it. Their ef
 Scenarios must not read from stdin: `e2e_target` and `e2e_client` run `docker ... -i`, which would
 swallow the caller's stdin (for example inside a `while read` loop).
 
+### The target image's apt cache
+
+`target/Dockerfile` bakes the `.deb` files of what the playbook installs into the target image's
+`/var/cache/apt/archives` (stage `apt-seed`, list in `target/apt-seed-packages.txt`: python3 and sudo
+for Debian, tailscale, unattended-upgrades, ufw, fail2ban and python3-systemd, crowdsec and its firewall
+bouncer; plus what `apt-get dist-upgrade` would bring, and the previous tailscale version that
+scenario 40 downgrades to). The seed stage adds the Tailscale and CrowdSec repositories to download from
+them; only the `.deb` files are copied to the final image. The server is still fresh to the playbook:
+no package installed, no repository or key configured, no package lists (it still runs `apt-get update`),
+python3 and sudo absent on Debian. `docker-clean` (a container-image file that empties the archive cache
+after every apt run; a real server has none) is removed, so apt finds the files and skips the download.
+When a repository has a newer version than the cached one, apt downloads it as before: a stale cache is
+slower, never wrong.
+
+- It is built with the image, once per base, and kept by Docker's layer cache; `e2e_reset_target` does not
+  rebuild it. Editing the `Dockerfile` or `apt-seed-packages.txt` rebuilds the seed.
+- Refresh it (new package versions upstream) with `E2E_TARGET_SEED_REFRESH=$(date +%F) bash tests/e2e/run.sh`.
+  Any new value redoes the download for the bases the run uses.
+- A package a role installs that is missing from `apt-seed-packages.txt` is simply downloaded at run time.
+  Add it when a role gets a new package. See what a run still downloads: `apt-get install` on the target
+  prints `Need to get X MB/Y MB of archives` with X the part that is not cached.
+
 ### Pipes
 
 Never end a pipe from `e2e_target`/`e2e_client` with an early-exiting reader (`| grep -q`, `| head`,

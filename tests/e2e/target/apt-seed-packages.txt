@@ -1,0 +1,27 @@
+# Packages whose .deb files are baked into the target image's apt archive cache (see the Dockerfile,
+# stage "apt-seed", and "The target image's apt cache" in tests/e2e/README.md). One name per line.
+# This is the list of everything the playbook installs when the harness switches roles on; keep it in
+# step with the roles (a package missing here is only downloaded at run time, as before: slower, never
+# wrong). The repositories these come from are added by the playbook itself on the server; the
+# Dockerfile adds the same two in the seed stage only, so the image has the files and nothing else.
+#
+# Ansible's apt module (every apt task of the roles)
+python3-apt
+# roles/preflight   python3 (Debian: a stock Debian server has none; already in the Ubuntu image)
+python3
+# roles/admin_user  sudo (same)
+sudo
+# roles/tailscale   tailscale (Tailscale's repository)
+tailscale
+# roles/os_baseline unattended-upgrades, ufw (roles/ufw installs ufw too)
+unattended-upgrades
+ufw
+# roles/fail2ban
+fail2ban
+python3-systemd
+# roles/crowdsec    CrowdSec's repository (packagecloud)
+crowdsec
+crowdsec-firewall-bouncer-iptables
+# Not seeded, because no scenario installs them: auditd and audispd-plugins (roles/auditd: the container
+# cannot run auditd), systemd-timesyncd and apparmor-utils (roles/os_baseline: switched off in the
+# harness, see tests/e2e/README.md "What it cannot simulate").

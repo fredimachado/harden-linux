@@ -60,6 +60,8 @@ services:
       context: ./target
       args:
         BASE_IMAGE: ${E2E_TARGET_BASE_IMAGE:-ubuntu:24.04}
+        # Any new value downloads the target image's .deb cache again (see tests/e2e/README.md).
+        SEED_REFRESH: ${E2E_TARGET_SEED_REFRESH:-0}
     image: harden-e2e-target:${E2E_TARGET_TAG:-ubuntu-24.04}
     container_name: harden-e2e-target
     hostname: target
