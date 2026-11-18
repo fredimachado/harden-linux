@@ -37,7 +37,8 @@ tailnet_ip="$(e2e_target_tailnet_ip)"
 [ "$(e2e_target cat /var/lib/harden-linux/tailnet-ipv4)" = "$tailnet_ip" ] || fail "no tailnet-ipv4 marker on the server"
 assert_public_ssh_password_works
 [ "$(e2e_target passwd -S deploy | cut -d' ' -f2)" = P ] || fail "deploy has no usable console password"
-e2e_target getent shadow deploy | grep -q '^deploy:\$6\$' || fail "deploy's password is not a SHA-512 hash"
+shadow_entry="$(e2e_target getent shadow deploy)" # captured first, see the note at e2e_target in lib.sh
+grep -q '^deploy:\$6\$' <<<"$shadow_entry" || fail "deploy's password is not a SHA-512 hash"
 [ "$(e2e_target ls /etc/ssh/sshd_config.d)" = 50-cloud-init.conf ] || fail "stage 1 touched /etc/ssh/sshd_config.d: $(e2e_target ls /etc/ssh/sshd_config.d)"
 [ -z "$(e2e_target sh -c 'ls /run | grep -i authkey || true')" ] || fail "the staged auth key is still in /run"
 no_secret_in_output "fresh server" "$authkey" "$ADMIN_PASSWORD" "$E2E_ROOT_PASSWORD" '$6$'

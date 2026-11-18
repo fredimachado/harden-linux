@@ -99,6 +99,13 @@ Three helpers change what the tailnet does, for the cases that need it. Their ef
 Scenarios must not read from stdin: `e2e_target` and `e2e_client` run `docker ... -i`, which would
 swallow the caller's stdin (for example inside a `while read` loop).
 
+### Pipes
+
+Never end a pipe from `e2e_target`/`e2e_client` with an early-exiting reader (`| grep -q`, `| head`,
+`awk '...exit'`): under `pipefail` the check can fail intermittently, because the reader leaves while
+`docker exec` is still writing. Capture the output first (`conf="$(e2e_target sshd -T)"`), then test the
+copy (`grep -qx '...' <<<"$conf"`). Pipes inside `e2e_target sh -c '...'` run in the target's shell and are fine.
+
 ## What it cannot simulate
 
 - A real provider network: no provider firewall, no console, no cloud-init, no reboot of a VM.

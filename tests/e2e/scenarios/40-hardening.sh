@@ -68,7 +68,8 @@ wait_on_target() {
 assert_docker_user_chain() {
   local rules public_if rule
   rules="$(e2e_target iptables -S DOCKER-USER)"
-  public_if="$(e2e_target ip -o -4 route show to default | awk '{print $5; exit}')"
+  public_if="$(e2e_target ip -o -4 route show to default)"
+  public_if="$(awk '{print $5; exit}' <<<"$public_if")"
   for rule in \
     '-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' \
     '-A DOCKER-USER -i tailscale0 -j ACCEPT' \
@@ -121,8 +122,9 @@ done
 wait_on_target 30 "grep -q 'Ignore $client_ip by ip' /var/log/fail2ban.log" ||
   fail "fail2ban never saw the failed logins from $client_ip: the test would prove nothing"
 assert_tailnet_ssh_works deploy "$admin_key"
-e2e_target fail2ban-client status sshd | grep -qE 'Currently banned:[[:space:]]+0$' ||
-  fail "fail2ban has banned someone after failed logins over the tailnet: $(e2e_target fail2ban-client status sshd)"
+jail_status="$(e2e_target fail2ban-client status sshd)" # captured first, see the note at e2e_target in lib.sh
+grep -qE 'Currently banned:[[:space:]]+0$' <<<"$jail_status" ||
+  fail "fail2ban has banned someone after failed logins over the tailnet: $jail_status"
 e2e_target fail2ban-client set sshd banip "$NOT_BANNED" >/dev/null
 wait_on_target 10 "ufw status | grep -q '$NOT_BANNED'" || fail "a fail2ban ban of $NOT_BANNED did not reach ufw: $(e2e_target ufw status)"
 assert_tailnet_ssh_works deploy "$admin_key"
@@ -315,7 +317,8 @@ assert_untouched
 HARDEN_VAULT_PASSWORD="$VAULT_PASSWORD" first_run
 succeeded "vault with password"
 assert_locked
-e2e_target cscli notifications list -o raw | grep -q '^telegram,' || fail "the Telegram notification plugin is not registered: $(e2e_target cscli notifications list -o raw)"
+notifications="$(e2e_target cscli notifications list -o raw)"
+grep -q '^telegram,' <<<"$notifications" || fail "the Telegram notification plugin is not registered: $notifications"
 [ "$(e2e_target stat -c %a /etc/crowdsec/notifications/telegram.yaml)" = 600 ] || fail "telegram.yaml is not mode 0600"
 grep -qF "$FAKE_TOKEN" <<<"$out" && { fail "the Telegram token appears in the launcher output"; }
 grep -qF "$VAULT_PASSWORD" <<<"$out" && { fail "the vault password appears in the launcher output"; }

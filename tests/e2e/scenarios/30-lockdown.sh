@@ -163,7 +163,8 @@ on_target -e "$SNAP/complete" || fail "no complete rollback snapshot while the t
 assert_public_port_open 8080
 assert_public_port_open 443
 assert_public_ssh_closed
-e2e_target sshd -T | grep -qx 'allowtcpforwarding yes' || fail "the changed drop-in is not in force"
+sshd_conf="$(e2e_target sshd -T)" # captured first, see the note at e2e_target in lib.sh
+grep -qx 'allowtcpforwarding yes' <<<"$sshd_conf" || fail "the changed drop-in is not in force"
 assert_not_rolled_back "the checks of the changed state finished"
 echo "  --- ufw before the run:"
 sed 's/^/      /' <<<"$ufw_before"
@@ -178,7 +179,8 @@ assert_public_port_open 443
 assert_public_ssh_closed
 pw_out="$(e2e_tailnet_ssh_password root "$E2E_ROOT_PASSWORD" true 2>&1)" && fail "root/password over the tailnet works after the rollback"
 grep -qF 'Permission denied' <<<"$pw_out" || fail "root login was not refused: $pw_out"
-e2e_target sshd -T | grep -qx 'allowtcpforwarding no' || fail "sshd does not run the confirmed drop-in after the rollback"
+sshd_conf="$(e2e_target sshd -T)"
+grep -qx 'allowtcpforwarding no' <<<"$sshd_conf" || fail "sshd does not run the confirmed drop-in after the rollback"
 assert_locked
 on_target -e "$STATE/lockdown-confirmed" || fail "the rollback of a confirmed server removed lockdown-confirmed"
 on_target ! -e "$SNAP" || fail "the snapshot is still there after the rollback"

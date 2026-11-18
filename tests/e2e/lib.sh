@@ -62,6 +62,11 @@ _e2e_client_path() {
 # --- running things ----------------------------------------------------------------------------
 
 # Run a command as root in the target. stdin is passed through.
+# Never end a pipe with an early-exiting reader: `e2e_target cmd | grep -q x` (also head, awk '...exit')
+# can fail under pipefail, because grep leaves at the first match while `docker exec` is still writing
+# ("write /dev/stdout: The pipe is being closed"). Capture first, then test the copy:
+#   conf="$(e2e_target sshd -T)"; grep -qx 'allowtcpforwarding no' <<<"$conf" || fail ...
+# The same goes for e2e_client. (A pipe inside `e2e_target sh -c '...'` is the target shell's own: fine.)
 e2e_target() { docker exec -i "$_E2E_TARGET" "$@"; }
 
 # Run a command "from your machine": a throwaway runner container inside tsclient's netns.
