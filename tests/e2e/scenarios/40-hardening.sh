@@ -203,6 +203,94 @@ on_target -e "$STATE/rolled-back" || fail "the rollback did not run within $UNCO
 assert_public_ssh_password_works
 pass "unconfirmed lockdown with all roles on: rolled back, root/password works on the public address although it was banned"
 
+# 5b. a later run on a CONFIRMED server, all roles on, not confirmed: the rollback restores the confirmed
+# lockdown, which holds the managed DOCKER-USER block (in /etc/ufw/after.rules, inside the restored tar,
+# rebuilt by `ufw reload`), a fail2ban ban (in ufw's user.rules) and IPV6=no (/etc/default/ufw); the
+# CrowdSec bouncer keeps its own kernel rules outside ufw and must keep running.
+LATER_DELAY=150s
+# 8081, not 8080: CrowdSec's local API listens on 127.0.0.1:8080 of the target, which would swallow a 0.0.0.0:8080 listener
+e2e_write_inventory "${ON[@]}" 'public_ports=["443/tcp"]'
+e2e_reset_target
+first_run
+succeeded "first run, all roles on"
+assert_locked
+on_target -e "$STATE/lockdown-confirmed" || fail "no lockdown-confirmed marker"
+# A ban that exists when the snapshot is taken: it is part of the confirmed lockdown and must survive.
+e2e_target fail2ban-client set sshd banip "$NOT_BANNED" >/dev/null
+wait_on_target 10 "ufw status | grep -q '$NOT_BANNED'" || fail "a fail2ban ban of $NOT_BANNED did not reach ufw: $(e2e_target ufw status)"
+confirmed_ufw="$(e2e_target ufw status)"
+confirmed_after_rules="$(e2e_target sha256sum /etc/ufw/after.rules)"
+confirmed_user_rules="$(e2e_target sha256sum /etc/ufw/user.rules)"
+assert_docker_user_chain
+e2e_write_inventory "${ON[@]}" 'public_ports=["443/tcp","8081/tcp"]' ssh_allow_tcp_forwarding=true "rollback_timer_delay=$LATER_DELAY"
+e2e_target_listen 443
+e2e_target_listen 8081
+harden target -- --skip-tags stage3
+succeeded "later run without confirmation, all roles on"
+not_yet() { on_target ! -e "$STATE/rolled-back" || fail "the rollback fired before $1 (delay too short for this host?)"; }
+not_yet "looking at the changed state"
+[ "$(timer_state)" = active ] || fail "no rollback timer is armed after a later run on a confirmed server"
+on_target -e "$STATE/rollback-snapshot/complete" || fail "no complete rollback snapshot while the timer is armed"
+assert_public_port_open 8081
+assert_docker_user_chain
+# (output captured before grep: with `grep -q` at the end of a pipe, grep leaves at the first match and
+# docker exec of the still-writing `sshd -T` then fails the pipeline under pipefail)
+sshd_conf="$(e2e_target sshd -T)"
+grep -qx 'allowtcpforwarding yes' <<<"$sshd_conf" || fail "the changed drop-in is not in force"
+not_yet "the checks of the changed state finished"
+echo "  --- ufw before the run (confirmed):"
+sed 's/^/      /' <<<"$confirmed_ufw"
+echo "  --- ufw during the unconfirmed run:"
+e2e_target ufw status | sed 's/^/      /'
+for i in $(seq 1 240); do
+  ! on_target -e "$STATE/rolled-back" || break
+  sleep 1
+done
+on_target -e "$STATE/rolled-back" || fail "the rollback did not run within 240 s"
+echo "  --- ufw after the rollback:"
+e2e_target ufw status | sed 's/^/      /'
+echo "  --- iptables -S DOCKER-USER after the rollback:"
+e2e_target iptables -S DOCKER-USER | sed 's/^/      /'
+assert_docker_user_chain
+[ "$(e2e_target grep -c '^# BEGIN .* DOCKER-USER$' /etc/ufw/after.rules)" = 1 ] || fail "the managed DOCKER-USER block is not in after.rules exactly once"
+[ "$(e2e_target sha256sum /etc/ufw/after.rules)" = "$confirmed_after_rules" ] || fail "after.rules is not the confirmed one"
+[ "$(e2e_target sha256sum /etc/ufw/user.rules)" = "$confirmed_user_rules" ] || fail "user.rules is not the confirmed one"
+rolled_back_ufw="$(e2e_target ufw status)"
+[ "$(head -1 <<<"$rolled_back_ufw")" = "Status: active" ] || fail "ufw is not active after the rollback"
+[ "$rolled_back_ufw" = "$confirmed_ufw" ] || fail "ufw status is not the confirmed one: $rolled_back_ufw"
+grep -qF "$NOT_BANNED" <<<"$rolled_back_ufw" || fail "the fail2ban ban of $NOT_BANNED did not survive the rollback"
+assert_public_port_closed 8081
+assert_public_port_open 443
+assert_public_ssh_closed
+pw_out="$(e2e_tailnet_ssh_password root "$E2E_ROOT_PASSWORD" true 2>&1)" && fail "root/password over the tailnet works after the rollback"
+grep -qF 'Permission denied' <<<"$pw_out" || fail "root login was not refused: $pw_out"
+sshd_conf="$(e2e_target sshd -T)"
+grep -qx 'allowtcpforwarding no' <<<"$sshd_conf" || fail "sshd does not run the confirmed drop-in after the rollback"
+e2e_target systemctl is-active --quiet crowdsec-firewall-bouncer || fail "the rollback stopped the CrowdSec firewall bouncer of a confirmed server"
+e2e_target systemctl is-active --quiet fail2ban || fail "fail2ban is not active after the rollback"
+e2e_target grep -qx 'IPV6=no' /etc/default/ufw || fail "IPV6=no is gone from /etc/default/ufw after the rollback"
+[ -z "$(e2e_target ip -6 addr show scope global)" ] || fail "a global IPv6 address exists after the rollback"
+on_target -e "$STATE/lockdown-confirmed" || fail "the rollback of a confirmed server removed lockdown-confirmed"
+on_target ! -e "$STATE/rollback-snapshot" || fail "the snapshot is still there after the rollback"
+[ "$(timer_state)" != active ] || fail "the timer is still active after it fired"
+assert_locked
+# the run after the rollback: the plain inventory again, a clean run, every role verified, DOCKER-USER once
+e2e_write_inventory "${ON[@]}" 'public_ports=["443/tcp"]'
+harden target
+succeeded "run after the rollback, all roles on"
+grep -qE '(^|[^A-Za-z])FAIL( |$)' <<<"$out" && { echo "$out"; fail "a verify check failed after the rollback"; }
+has_ok "IPv6 is disabled"
+has_ok "fail2ban is active"
+has_ok "fail2ban has the sshd jail"
+has_ok "CrowdSec is active"
+has_ok "the CrowdSec firewall bouncer is active"
+has_ok "DOCKER-USER accepts the tailnet interface"
+has_ok "DOCKER-USER drops new connections from the public interface"
+on_target ! -e "$STATE/rolled-back" || fail "stale rolled-back marker"
+assert_docker_user_chain
+assert_locked
+pass "later run not confirmed, all roles on: rolled back to the confirmed lockdown (DOCKER-USER once, ban kept, bouncer running, 8081 closed)"
+
 # 6. the vault file with the CrowdSec Telegram secrets
 e2e_write_inventory "${ON[@]}" crowdsec_telegram_enabled=true
 e2e_reset_target
