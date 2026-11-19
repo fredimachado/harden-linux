@@ -13,6 +13,7 @@ RUN ansible-galaxy collection install -r /tmp/collections.yml -p /usr/share/ansi
 
 # No ENTRYPOINT: the e2e harness runs other commands in this image.
 COPY runner/entrypoint.sh /usr/local/bin/harden-entrypoint
-RUN chmod 0755 /usr/local/bin/harden-entrypoint
+COPY runner/setup.py /usr/local/bin/harden-setup
+RUN chmod 0755 /usr/local/bin/harden-entrypoint /usr/local/bin/harden-setup
 
 WORKDIR /work

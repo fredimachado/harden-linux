@@ -176,15 +176,16 @@ e2e_down() {
   fi
 }
 
-# Remove every headscale node that belongs to the target.
+# Remove every headscale node that belongs to the target, or to the host name given as $1 (a scenario
+# whose inventory calls the server something else).
 _e2e_delete_target_nodes() {
   local id
   for id in $(_e2e_hs nodes list -o json | _e2e_py '
 import json, sys
 for n in json.load(sys.stdin) or []:
-    if n.get("name", "").split("-")[0] == "target" or n.get("given_name", "").split("-")[0] == "target":
+    if n.get("name", "").split("-")[0] in sys.argv[1:] or n.get("given_name", "").split("-")[0] in sys.argv[1:]:
         print(n["id"])
-'); do
+' target "$@"); do
     _e2e_hs nodes delete --identifier "$id" --force >/dev/null
   done
 }
@@ -270,16 +271,17 @@ print(json.load(sys.stdin)["key"])
 # Tailnet IPv4 of the control machine (tsclient), the source address of every tailnet connection.
 e2e_client_tailnet_ip() { docker exec "$_E2E_TSCLIENT" tailscale ip -4; }
 
-# Tailnet IPv4 of the target as registered in headscale; non-zero exit if there is none.
+# Tailnet IPv4 of the target as registered in headscale; non-zero exit if there is none. The node is
+# called "target" (the inventory host of e2e_write_inventory) unless E2E_NODE_NAME says otherwise.
 e2e_target_tailnet_ip() {
   local ip
   ip="$(_e2e_hs nodes list -o json | _e2e_py '
 import json, sys
 for n in json.load(sys.stdin) or []:
-    if n.get("given_name") == "target" or n.get("name") == "target":
+    if n.get("given_name") == sys.argv[1] or n.get("name") == sys.argv[1]:
         print(next((a for a in n.get("ip_addresses", []) if ":" not in a), ""))
         break
-')" || return 1
+' "${E2E_NODE_NAME:-target}")" || return 1
   [ -n "$ip" ] || return 1
   printf '%s\n' "$ip"
 }
@@ -382,23 +384,28 @@ _e2e_ps1_words() {
 }
 
 # Run the real launcher from the repo root against the harness. Arguments are harden.sh's
-# (--password, --key P, --admin-key P, --tailnet-address IP, -- extra...). With E2E_LAUNCHER=ps1
-# they are translated for harden.ps1 and run under pwsh instead. Output and exit status are the
+# ([host] --password, --key P, --admin-key P, --first-run, --tailnet-address IP, -- extra...). The host
+# is optional: it is the first argument unless that starts with "-". With E2E_LAUNCHER=ps1 the
+# arguments are translated for harden.ps1 and run under pwsh instead. Output and exit status are the
 # launcher's. Secrets such as HARDEN_SSH_PASSWORD come from the caller's environment.
 e2e_harden() {
-  local -a cmd=()
+  local -a cmd=() host=()
+  case "${1:-}" in
+    "" | -*) ;;
+    *) host=("$1") && shift ;;
+  esac
   # Never fall back to the developer's own ~/.ssh/id_ed25519: unless a test says otherwise, the
   # admin key is the harness's.
   case " $* " in
     *" --admin-key "*) ;;
-    *) set -- "$1" --admin-key "$(e2e_keypair admin)" "${@:2}" ;;
+    *) set -- --admin-key "$(e2e_keypair admin)" "$@" ;;
   esac
   if [ "${E2E_LAUNCHER:-sh}" = ps1 ]; then
-    cmd=(pwsh -NoProfile -File harden.ps1 "$1")
-    shift
+    cmd=(pwsh -NoProfile -File harden.ps1 ${host[@]+"${host[@]}"})
     while [ $# -gt 0 ]; do
       case "$1" in
         --password) cmd+=(-Password) ;;
+        --first-run) cmd+=(-FirstRun) ;;
         --key) cmd+=(-Key "$(_e2e_native_file "$2")") && shift ;;
         --admin-key) cmd+=(-AdminKey "$(_e2e_native_file "$2")") && shift ;;
         --tailnet-address) cmd+=(-TailnetAddress "$2") && shift ;;
@@ -410,7 +417,7 @@ e2e_harden() {
       shift
     done
   else
-    cmd=(bash ./harden.sh "$@")
+    cmd=(bash ./harden.sh ${host[@]+"${host[@]}"} "$@")
   fi
   # E2E_HARDEN_DOCKER_ARGS (whitespace-split, optional): extra `docker run` arguments, e.g. "--name x".
   (
@@ -426,6 +433,133 @@ e2e_harden() {
 # that test stage 1, the launcher or the gate and want the public door left open run through this.
 # Same arguments as e2e_harden.
 e2e_harden_stage1() { e2e_harden "$@" -- --skip-tags stage2,stage3; }
+
+# --- the launcher on a terminal ------------------------------------------------------------------
+
+# Git Bash has no pty, so the interactive cases cannot go through harden.sh (its `docker run -it`
+# needs a terminal). e2e_harden_pty makes the same `docker run` the wrapper makes (repo at /work, the
+# harness admin key at /keys/admin, the secrets from the caller's environment, tsclient's network) but
+# runs harden-entrypoint on a pseudo-terminal INSIDE the container, driven by a small expect-style
+# Python script: it waits for each prompt text and only then types the answer. (Piping every answer in
+# at once would lose input: `read -s` changes the terminal and can drop what was typed ahead.)
+# The wrapper script itself is bypassed for these cases only; its own behaviour is covered through
+# e2e_harden.
+_E2E_PTY_DRIVER=$(
+  cat <<'PY'
+import os, select, signal, sys, time, pty
+
+argv = sys.argv[1:]
+cut = argv.index("--")
+script = list(zip(argv[:cut:2], argv[1:cut:2]))
+command = argv[cut + 1:]
+prompt_timeout = float(os.environ.get("E2E_PTY_PROMPT_TIMEOUT", "120"))
+total_timeout = float(os.environ.get("E2E_PTY_TIMEOUT", "1800"))
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(command[0], command)
+
+pending = b""
+
+def emit(data):
+    sys.stdout.buffer.write(data.replace(b"\r\n", b"\n"))
+    sys.stdout.buffer.flush()
+
+def pump(seconds):
+    """Read and show what the program prints for up to `seconds`; False when it has ended."""
+    global pending
+    end = time.time() + seconds
+    while True:
+        left = end - time.time()
+        if left <= 0:
+            return True
+        if not select.select([fd], [], [], min(left, 1.0))[0]:
+            continue
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            return False
+        if not data:
+            return False
+        emit(data)
+        pending += data
+        return True
+
+def give_up(why, code):
+    sys.stderr.write("pty: %s\n" % why)
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    sys.exit(code)
+
+started = last = time.time()
+alive = True
+while alive:
+    if script and script[0][0].encode() in pending:
+        prompt, answer = script.pop(0)
+        pending = pending[pending.index(prompt.encode()) + len(prompt):]
+        alive = pump(0.4)  # let the prompt finish and the terminal settle (noecho) before typing
+        if alive:
+            os.write(fd, answer.encode() + b"\n")
+        last = time.time()
+        continue
+    alive = pump(0.2)
+    now = time.time()
+    if script and now - last > prompt_timeout:
+        give_up("timed out waiting for the prompt %r" % script[0][0], 98)
+    if now - started > total_timeout:
+        give_up("the run took longer than %d s" % total_timeout, 98)
+
+code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+if script:
+    sys.stderr.write("pty: the program ended before the prompt %r\n" % script[0][0])
+    sys.exit(99)
+sys.exit(code)
+PY
+)
+
+# _e2e_pty <docker run args> -- <prompt> <answer> ... -- <command in the container>
+# One `docker run` of the runner image that runs the command on a pseudo-terminal, driven by the
+# script above. Exit 98 = a prompt never came, 99 = the program ended before all answers were used.
+_e2e_pty() {
+  local -a dargs=() pairs=()
+  while [ "${1:-}" != -- ]; do
+    [ $# -gt 0 ] || fail "_e2e_pty: no -- after the docker arguments"
+    dargs+=("$1")
+    shift
+  done
+  shift
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    [ $# -ge 2 ] || fail "_e2e_pty: no answer for the prompt '$1'"
+    pairs+=("$1" "$2")
+    shift 2
+  done
+  [ "${1:-}" = -- ] || fail "_e2e_pty: the answers must be followed by --"
+  shift
+  docker run --rm "${dargs[@]}" -e E2E_PTY_PROMPT_TIMEOUT -e E2E_PTY_TIMEOUT \
+    "$E2E_RUNNER_IMAGE" python3 -I -c "$_E2E_PTY_DRIVER" ${pairs[@]+"${pairs[@]}"} -- "$@"
+}
+
+# e2e_harden_pty <prompt-substring> <answer> ... -- <harden-entrypoint arguments>
+# The arguments are the entrypoint's, not the wrapper's: [host] [--password] [--first-run]
+# [--tailnet-address IP] [-- extra ansible-playbook args]. Output (what a user sees: prompts, echoed
+# answers, but not the silently typed ones) and exit status are the entrypoint's.
+e2e_harden_pty() {
+  local -a pairs=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    [ $# -ge 2 ] || fail "e2e_harden_pty: no answer for the prompt '$1'"
+    pairs+=("$1" "$2")
+    shift 2
+  done
+  [ "${1:-}" = -- ] || fail "e2e_harden_pty: the answers must be followed by --"
+  shift
+  _e2e_pty --network "container:$_E2E_TSCLIENT" \
+    -v "$(_e2e_native "$E2E_REPO"):/work" \
+    -v "$(_e2e_native_file "$(e2e_keypair admin)"):/keys/admin:ro" \
+    -e TS_AUTHKEY -e HARDEN_SSH_PASSWORD -e HARDEN_ADMIN_PASSWORD -e HARDEN_VAULT_PASSWORD \
+    -e HARDEN_INVENTORY=tests/e2e/.work/inventory/hosts.yml -e HARDEN_STATE_DIR=tests/e2e/.work/state \
+    -e HARDEN_SECRETS=tests/e2e/.work/secrets.yml -e ANSIBLE_NOCOLOR=1 \
+    -- ${pairs[@]+"${pairs[@]}"} -- harden-entrypoint "$@"
+}
 
 # --- assertions --------------------------------------------------------------------------------
 
@@ -526,6 +660,11 @@ out="" rc=0
 harden() {
   rc=0
   out="$(e2e_harden "$@" 2>&1)" || rc=$?
+}
+# harden_pty <prompt answer ...> -- <entrypoint args>: the same on a pseudo-terminal (see e2e_harden_pty).
+harden_pty() {
+  rc=0
+  out="$(e2e_harden_pty "$@" 2>&1)" || rc=$?
 }
 # harden_stage1 <args...>: the same, for stage 1 and the gate only (see e2e_harden_stage1).
 harden_stage1() {

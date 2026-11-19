@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Thin launcher: builds the runner image and runs runner/entrypoint.sh in it. All logic lives there.
-#   ./harden.sh <host> [--password | --key PATH] [--admin-key PATH] [--tailnet-address IP] [-- <ansible-playbook args>]
+#   ./harden.sh [<host>] [--password | --key PATH] [--admin-key PATH] [--first-run] [--tailnet-address IP] [-- <ansible-playbook args>]
+# Without a host: the only host of the inventory, or, with no inventory file yet, a guided setup.
 set -e
 export MSYS_NO_PATHCONV=1 # Git Bash on Windows: never rewrite the paths handed to docker
 
@@ -15,13 +16,13 @@ while [ $# -gt 0 ]; do
     --key) [ $# -ge 2 ] || die "--key needs a path"; key="$2"; shift ;;
     --admin-key) [ $# -ge 2 ] || die "--admin-key needs a path"; admin_key="$2"; shift ;;
     --password) entry+=(--password) ;;
+    --first-run) entry+=(--first-run) ;;
     --tailnet-address) [ $# -ge 2 ] || die "--tailnet-address needs an address"; entry+=(--tailnet-address "$2"); shift ;;
     --) entry+=(-- "${@:2}"); break ;;
     *) if [ -z "$host" ]; then host="$1"; else entry+=("$1"); fi ;;
   esac
   shift
 done
-[ -n "$host" ] || die "usage: ./harden.sh <host> [--password | --key PATH] [--admin-key PATH] [--tailnet-address IP] [-- <ansible-playbook args>]"
 
 mounts=(-v "$repo:/work")
 if [ -n "$key" ]; then
@@ -32,9 +33,25 @@ fi
 if [ -n "$admin_key" ]; then
   [ -f "$admin_key" ] || die "admin key file not found: $admin_key"
 else
-  admin_key="$HOME/.ssh/id_ed25519"
+  # The admin key defaults to the first of the usual ones that exists.
+  for candidate in "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_rsa"; do
+    if [ -f "$candidate" ]; then admin_key="$candidate"; break; fi
+  done
+  # A new user with no key at all, no inventory yet and a terminal to answer on is offered one.
+  # Nothing that exists is ever overwritten.
+  if [ -z "$admin_key" ] && [ -t 0 ] && [ ! -f "$repo/${HARDEN_INVENTORY:-inventory/hosts.yml}" ] &&
+    [ ! -e "$HOME/.ssh/id_ed25519" ] && [ ! -e "$HOME/.ssh/id_ed25519.pub" ]; then
+    read -r -p "No SSH key found in ~/.ssh. Create one now (ssh-keygen, ed25519)? [Y/n] " answer
+    case "$answer" in
+      "" | [Yy]*)
+        mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+        ssh-keygen -t ed25519 -f "$HOME/.ssh/id_ed25519" || die "ssh-keygen failed"
+        admin_key="$HOME/.ssh/id_ed25519"
+        ;;
+    esac
+  fi
 fi
-[ ! -f "$admin_key" ] || mounts+=(-v "$(native_file "$admin_key"):/keys/admin:ro")
+[ -z "$admin_key" ] || mounts+=(-v "$(native_file "$admin_key"):/keys/admin:ro")
 
 docker info >/dev/null 2>&1 || die "Docker is not running (or not installed). Start Docker and try again."
 docker build -q -f "$repo/runner/Dockerfile" -t harden-linux-runner "$repo" >/dev/null
@@ -46,7 +63,10 @@ for name in TS_AUTHKEY HARDEN_SSH_PASSWORD HARDEN_ADMIN_PASSWORD HARDEN_VAULT_PA
   env+=(-e "$name")
 done
 
+hostarg=()
+[ -z "$host" ] || hostarg=("$host")
+
 set +e
 # shellcheck disable=SC2086 # HARDEN_DOCKER_ARGS is whitespace-split on purpose
-docker run --rm $tty "${mounts[@]}" "${env[@]}" $HARDEN_DOCKER_ARGS harden-linux-runner harden-entrypoint "$host" ${entry[@]+"${entry[@]}"}
+docker run --rm $tty "${mounts[@]}" "${env[@]}" $HARDEN_DOCKER_ARGS harden-linux-runner harden-entrypoint ${hostarg[@]+"${hostarg[@]}"} ${entry[@]+"${entry[@]}"}
 exit $?

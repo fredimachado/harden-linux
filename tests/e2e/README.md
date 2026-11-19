@@ -27,6 +27,7 @@ bash tests/e2e/run.sh 00-harness     # selected scenarios
 | `00-harness` | the harness itself: systemd, the runner image, a tailnet join, tailnet SSH, a ufw lockdown, a timer rollback |
 | `05-key-expiry` | `tests/unit/key_expiry.yml`: the key-expiry decision on fixtures (needs the image only) |
 | `10-launcher` | launcher behaviour: refusals, extra `ansible-playbook` arguments passed through, first contact by password and key, missing Python, unsupported distribution, nothing root-owned left in the checkout (only checked where ownership is real: a Linux filesystem, not Docker Desktop's Windows mounts) |
+| `15-setup` | the first experience: the host is optional (the only host of the inventory is used; several are refused and listed; no inventory and no terminal is refused with a pointer to the guided setup), `--first-run` runs stage 1 on a server that is on the tailnet, and on a pseudo-terminal: the guided setup (validated answers asked again, the summary, the inventory it writes, the first run it goes on into) and the "how do you log in" question of a first run |
 | `20-stage1` | stage 1 (admin user, Tailscale, state file, expiry check) and the gate, through the launcher |
 | `30-lockdown` | stages 2 and 3: rollback timer, ssh hardening, ufw, verify and confirm; second run (timer armed and cancelled, nothing left behind); unconfirmed and cut runs roll back, on a fresh server to the stage 1 state and on a confirmed one to the confirmed lockdown (public door closed); expiring key, missing break-glass, key mode, declared public 22 |
 | `40-hardening` | the optional roles (`os_baseline`, `disable_ipv6`, `fail2ban`, `crowdsec`, `docker_lockdown`; `auditd` is off, see below): verify lines, behaviour (a failed-login burst over the tailnet bans nobody, a ban lands in ufw and in the bouncer's set, the tailnet is allowlisted, `DOCKER-USER` holds each rule once), second run `changed=0`, toggles off, an unconfirmed first run with bans in place rolls back, a later unconfirmed run on a confirmed server with every role on rolls back to the confirmed lockdown (`DOCKER-USER` once in `after.rules` and in the kernel, the ban kept, the CrowdSec bouncer still running, `IPV6=no` kept), the vault file for the CrowdSec Telegram secrets |
@@ -41,8 +42,9 @@ the runner image, a tailnet join, tailnet SSH, a ufw lockdown and a systemd-time
 
 `e2e_harden <canonical args>` runs `harden.sh` from the repo root against the harness (the launcher
 container joins tsclient's network namespace through `HARDEN_DOCKER_ARGS`), so scenarios test the
-command a user types. Arguments are harden.sh's: `target [--password] [--key P] [--admin-key P]
-[--tailnet-address IP] [-- extra]`. Output and exit status are the launcher's; secrets such as
+command a user types. Arguments are harden.sh's: `[target] [--password] [--key P] [--admin-key P]
+[--first-run] [--tailnet-address IP] [-- extra]`; the host is optional (it is the first argument unless
+that starts with `-`). Output and exit status are the launcher's; secrets such as
 `HARDEN_SSH_PASSWORD`, `TS_AUTHKEY` (`TS_AUTHKEY=$(e2e_authkey) e2e_harden ...`) and
 `HARDEN_ADMIN_PASSWORD` come from the caller's environment. Unless a test passes `--admin-key`, the
 harness's own admin key is used (never the developer's `~/.ssh/id_ed25519`).
@@ -57,6 +59,19 @@ harness's own admin key is used (never the developer's `~/.ssh/id_ed25519`).
   under `pwsh -File` (arguments are translated to `-Password`, `-Key`, ...; the arguments after `--`
   become one string, `-AnsibleArgs '--skip-tags stage2,stage3'`, because pwsh -File refuses a bare
   `--` as a parameter name and `-e` is ambiguous with `-ErrorAction`).
+- `e2e_harden_pty <prompt> <answer> ... -- <entrypoint args>` (`harden_pty` for the `$out`/`$rc` wrapper) is
+  for what needs a terminal: the guided setup and the questions of a first run. Git Bash has no pty and the
+  wrapper's `docker run -it` needs one, so this makes the wrapper's `docker run` itself (repo at `/work`,
+  the harness admin key, secrets from the caller's environment, tsclient's network) and runs
+  `harden-entrypoint` on a pseudo-terminal inside the container, driven expect-style by a small Python
+  script: it waits for each prompt text, then types the answer (never all answers at once: `read -s`
+  changes the terminal and can drop what was typed ahead). The wrapper script is bypassed for these cases
+  only. The arguments after `--` are the entrypoint's (`[host] [--password] [--first-run] ...`), not the
+  wrapper's. Output is what a user sees (silently typed answers are not echoed); exit 98 = a prompt never
+  came (`E2E_PTY_PROMPT_TIMEOUT`, seconds, default 120), 99 = the program ended with answers left over.
+  `E2E_SHOW=1` makes `15-setup` print each transcript.
+- `E2E_NODE_NAME` (default `target`) names the headscale node the tailnet helpers look for, for a scenario
+  whose inventory calls the server something else (the guided setup's default name is `server1`).
 - `e2e_write_inventory [key=value ...]` writes `.work/inventory/hosts.yml` with the host `target`
   (public address, `root`, admin `deploy`, the harness admin public key, Headscale login server);
   `key=value` overrides or adds keys (a value starting with `[` is raw YAML, else a string).

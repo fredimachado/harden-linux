@@ -1,5 +1,6 @@
 # Thin launcher: builds the runner image and runs runner/entrypoint.sh in it. All logic lives there.
-#   .\harden.ps1 <host> [-Password | -Key PATH] [-AdminKey PATH] [-TailnetAddress IP] [-AnsibleArgs '<ansible-playbook args>']
+#   .\harden.ps1 [<host>] [-Password | -Key PATH] [-AdminKey PATH] [-FirstRun] [-TailnetAddress IP] [-AnsibleArgs '<ansible-playbook args>']
+# Without a host: the only host of the inventory, or, with no inventory file yet, a guided setup.
 # Works in PowerShell 7 and Windows PowerShell 5.1, typed at a prompt or run as `pwsh -File harden.ps1 ...`.
 #
 # -AnsibleArgs is ONE string of shell-style words (whitespace separates them, single or double quotes
@@ -10,6 +11,7 @@
 param(
     [Parameter(Position = 0)][string]$HostName,
     [switch]$Password,
+    [switch]$FirstRun,
     [string]$Key,
     [string]$AdminKey,
     [string]$TailnetAddress,
@@ -25,10 +27,10 @@ function Split-Words([string]$Text) {
     }
 }
 
-if (-not $HostName) { Stop-Harden "usage: .\harden.ps1 <host> [-Password | -Key PATH] [-AdminKey PATH] [-TailnetAddress IP] [-AnsibleArgs '<ansible-playbook args>']" }
-
-$entry = @($HostName)
+$entry = @()
+if ($HostName) { $entry += $HostName }
 if ($Password) { $entry += '--password' }
+if ($FirstRun) { $entry += '--first-run' }
 if ($TailnetAddress) { $entry += @('--tailnet-address', $TailnetAddress) }
 if ($AnsibleArgs) { $entry += '--'; $entry += @(Split-Words $AnsibleArgs) }
 
@@ -41,9 +43,26 @@ if ($Key) {
 if ($AdminKey) {
     if (-not (Test-Path -LiteralPath $AdminKey -PathType Leaf)) { Stop-Harden "admin key file not found: $AdminKey" }
 } else {
-    $AdminKey = Join-Path $HOME '.ssh\id_ed25519'
+    # The admin key defaults to the first of the usual ones that exists.
+    foreach ($candidate in (Join-Path $HOME '.ssh\id_ed25519'), (Join-Path $HOME '.ssh\id_rsa')) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $AdminKey = $candidate; break }
+    }
+    # A new user with no key at all, no inventory yet and a terminal to answer on is offered one.
+    # Nothing that exists is ever overwritten.
+    $inventoryFile = Join-Path $PSScriptRoot $(if ($env:HARDEN_INVENTORY) { $env:HARDEN_INVENTORY } else { 'inventory/hosts.yml' })
+    $newKey = Join-Path $HOME '.ssh\id_ed25519'
+    if (-not $AdminKey -and -not [Console]::IsInputRedirected -and -not (Test-Path -LiteralPath $inventoryFile) -and
+        -not (Test-Path -LiteralPath $newKey) -and -not (Test-Path -LiteralPath "$newKey.pub")) {
+        $answer = Read-Host 'No SSH key found in ~/.ssh. Create one now (ssh-keygen, ed25519)? [Y/n]'
+        if ($answer -eq '' -or $answer -match '^[Yy]') {
+            New-Item -ItemType Directory -Force -Path (Split-Path $newKey) | Out-Null
+            ssh-keygen -t ed25519 -f $newKey
+            if ($LASTEXITCODE -ne 0) { Stop-Harden 'ssh-keygen failed' }
+            $AdminKey = $newKey
+        }
+    }
 }
-if (Test-Path -LiteralPath $AdminKey -PathType Leaf) {
+if ($AdminKey -and (Test-Path -LiteralPath $AdminKey -PathType Leaf)) {
     $mounts += @('-v', ((Resolve-Path -LiteralPath $AdminKey).ProviderPath + ':/keys/admin:ro'))
 }
 

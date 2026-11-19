@@ -2,7 +2,15 @@
 # harden-entrypoint: all launcher logic. Runs inside the runner image; harden.sh and harden.ps1
 # only start the container. Every refusal exits non-zero (64) before any connection is made.
 #
-#   harden-entrypoint <host> [--password] [--tailnet-address IP] [-- <extra ansible-playbook args>]
+#   harden-entrypoint [<host>] [--password] [--first-run] [--tailnet-address IP] [-- <extra ansible-playbook args>]
+#
+# The host is a name from the inventory. Without one: the only host of the inventory is used; with no
+# inventory file at all, on a terminal, a guided setup asks a few questions, writes the inventory and
+# goes straight into the first run (harden-setup does the asking); anywhere else it is a refusal.
+#
+# First contact, for a first run: --password, or the key mounted as /keys/bootstrap (the ssh-agent's
+# keys are offered to the server), or, on a terminal and when neither was given, a question.
+# --first-run forces the first-run path (stage 1) even when the known tailnet address answers.
 #
 # Secrets of a first run (environment variable, else a silent prompt on a terminal):
 #   HARDEN_SSH_PASSWORD     password for the bootstrap user (--password)
@@ -27,12 +35,27 @@ die() {
   exit 64
 }
 info() { echo "harden: $*" >&2; }
+usage="usage: harden.sh [<host>] [--password | --key PATH] [--admin-key PATH] [--first-run] [--tailnet-address IP] [-- <ansible-playbook args>]"
+# harden-setup: the interview, the login question and the port probe (runner/setup.py).
+setup_helper() { python3 -I /usr/local/bin/harden-setup "$@"; }
+
+# --- the facts of this run -----------------------------------------------------------------------
+# However they were obtained (arguments, inventory, interview), these are what the rest needs.
+host=""          # inventory host name
+first_contact="" # password | key | "" (not known yet). key = whatever the ssh-agent holds.
+force_first=0    # 1 = --first-run
+tailnet_flag="" extra=()
+inventory_rel="${HARDEN_INVENTORY:-inventory/hosts.yml}"
+inventory="/work/$inventory_rel"
+state_rel="${HARDEN_STATE_DIR:-.state}"
+state="/work/$state_rel"
 
 # --- arguments ---------------------------------------------------------------------------------
-host="" use_password=0 tailnet_flag="" extra=()
+password_flag=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --password) use_password=1 ;;
+    --password) password_flag=1 ;;
+    --first-run) force_first=1 ;;
     --tailnet-address)
       [ $# -ge 2 ] || die "--tailnet-address needs an address"
       tailnet_flag="$2"
@@ -51,38 +74,76 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -n "$host" ] || die "usage: harden.sh <host> [--password | --key PATH] [--admin-key PATH] [--tailnet-address IP] [-- <ansible-playbook args>]"
 case "$tailnet_flag" in
   "" | [0-9]*.[0-9]*.[0-9]*.[0-9]*) ;;
   *) die "--tailnet-address must be an IPv4 address, got: $tailnet_flag" ;;
 esac
 
-inventory_rel="${HARDEN_INVENTORY:-inventory/hosts.yml}"
-inventory="/work/$inventory_rel"
-state_rel="${HARDEN_STATE_DIR:-.state}"
-state="/work/$state_rel"
-
-[ -f "$inventory" ] ||
-  die "inventory file $inventory_rel not found. Copy inventory/hosts.example.yml to inventory/hosts.yml and edit it."
-inv_out="$(ansible-inventory -i "$inventory" --host "$host" 2>&1)" ||
-  die "host '$host' is not in the inventory $inventory_rel (or the file cannot be read):
+# --- which host: refusals that need no secret, before any passphrase is asked --------------------
+want_interview=0
+guided_hint="Run the launcher from a terminal without arguments for a guided setup, or copy inventory/hosts.example.yml to inventory/hosts.yml and edit it."
+if [ -n "$host" ]; then
+  [ -f "$inventory" ] ||
+    die "inventory file $inventory_rel not found. Copy inventory/hosts.example.yml to inventory/hosts.yml and edit it.
+Or run the launcher from a terminal without a host for a guided setup that writes it for you."
+  inv_out="$(ansible-inventory -i "$inventory" --host "$host" 2>&1)" ||
+    die "host '$host' is not in the inventory $inventory_rel (or the file cannot be read):
 $inv_out"
-if [ "$use_password" = 1 ] && [ -e /keys/bootstrap ]; then
-  die "--password and --key are two ways of making first contact; give one of them"
+elif [ ! -f "$inventory" ]; then
+  [ -t 0 ] || die "no host given and no inventory file ($inventory_rel). $guided_hint"
+  [ -f /keys/admin ] ||
+    die "the guided setup installs your SSH public key on the server, and no admin key was found. Create one (ssh-keygen -t ed25519) or pass --admin-key PATH."
+  want_interview=1
+else
+  inv_json="$(ansible-inventory -i "$inventory" --list 2>/dev/null)" ||
+    die "the inventory $inventory_rel cannot be read:
+$(ansible-inventory -i "$inventory" --list 2>&1 || true)"
+  inv_hosts="$(python3 -I -c '
+import json, sys
+data = json.load(sys.stdin)
+names = set(data.get("_meta", {}).get("hostvars", {}))
+for group in data.values():
+    if isinstance(group, dict):
+        names.update(group.get("hosts", []))
+print("\n".join(sorted(names)))
+' <<<"$inv_json")"
+  case "$inv_hosts" in
+    "") die "no host given, and the inventory $inventory_rel has no hosts. $usage" ;;
+    *$'\n'*) die "no host given, and the inventory $inventory_rel has several hosts:
+$(sed 's/^/  /' <<<"$inv_hosts")
+$usage" ;;
+  esac
+  host="$inv_hosts"
+  info "using $host, the only host in $inventory_rel"
+fi
+
+# First contact, where it is already known: one variable, set here and nowhere else.
+[ "$password_flag" = 0 ] || first_contact=password
+if [ -e /keys/bootstrap ]; then
+  [ -z "$first_contact" ] || die "--password and --key are two ways of making first contact; give one of them"
+  first_contact=key
 fi
 
 # --- secrets: tmpfs only, removed on exit ------------------------------------------------------
 [ -d /dev/shm ] || die "/dev/shm is not available; refusing to handle secrets without a tmpfs"
 secrets="$(mktemp -d /dev/shm/harden.XXXXXX)"
 chmod 0700 "$secrets"
-state_top="" # the topmost state directory this run may have created (set before the mkdir below)
+created=() # topmost paths this run may have created (set before they are): handed back in cleanup
+claim() {
+  local top="$1"
+  while [ ! -e "$(dirname "$top")" ]; do top="$(dirname "$top")"; done # mkdir -p may create parents
+  created+=("$top")
+}
 cleanup() {
   [ -z "${SSH_AGENT_PID:-}" ] || kill "$SSH_AGENT_PID" 2>/dev/null || true
   rm -rf "$secrets"
   # The container runs as root; on a Linux host that would leave root-owned files in the user's
-  # checkout. Everything under the state directory goes to the owner of /work. On Docker Desktop
-  # (Windows and macOS mounts) the chown has no effect.
-  [ -z "$state_top" ] || chown -R --reference=/work "$state_top" 2>/dev/null || true
+  # checkout. The inventory file the guided setup wrote and everything under the state directory go to
+  # the owner of /work. On Docker Desktop (Windows and macOS mounts) the chown has no effect.
+  local path
+  for path in ${created[@]+"${created[@]}"}; do
+    chown -R --reference=/work "$path" 2>/dev/null || true
+  done
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -117,6 +178,7 @@ fi
 # Keys: files from a Windows mount are world-readable and ssh refuses them, so each goes through a
 # 0600 copy that exists only while ssh-add reads it.
 agent_started=0
+admin_public_key="" # the public half of /keys/admin, as the agent lists it
 for name in bootstrap admin; do
   [ -f "/keys/$name" ] || continue
   if [ "$agent_started" = 0 ]; then
@@ -131,7 +193,22 @@ for name in bootstrap admin; do
       die "could not load the $name key. If it has a passphrase, run the launcher from a terminal so it can ask."
   fi
   rm -f "$secrets/$name"
+  # The admin key is loaded last, so it is the agent's last entry (the only one when it is the
+  # bootstrap key too). No second passphrase prompt: the agent already holds it.
+  [ "$name" != admin ] || admin_public_key="$(ssh-add -L | tail -n 1)"
 done
+
+# --- the guided setup: asks for the facts of one server, writes the inventory --------------------
+run_interview() {
+  [ -n "$admin_public_key" ] || die "no admin public key could be read from the ssh-agent"
+  local result login=()
+  [ -z "$first_contact" ] || login=(--login "$first_contact")
+  claim "$inventory"
+  result="$(setup_helper interview --inventory "$inventory" --label "$inventory_rel" \
+    --admin-public-key "$admin_public_key" ${login[@]+"${login[@]}"})" || exit $?
+  read -r host first_contact <<<"$result"
+}
+[ "$want_interview" = 0 ] || run_interview
 
 # --- first run or later run --------------------------------------------------------------------
 tailnet_address="$tailnet_flag"
@@ -141,21 +218,12 @@ if [ -z "$tailnet_address" ] && [ -f "$state/$host.json" ]; then
 fi
 
 # Up to 3 attempts, 5 s each, 2 s apart: the first packets on a cold tailnet path can be lost.
-tcp22_answers() {
-  python3 -I -c '
-import socket, sys, time
-for attempt in range(3):
-    try:
-        socket.create_connection((sys.argv[1], 22), timeout=5).close()
-        sys.exit(0)
-    except OSError:
-        time.sleep(2)
-sys.exit(1)
-' "$1"
-}
+tcp22_answers() { setup_helper probe "$1"; }
 
 mode=first
-if [ -n "$tailnet_address" ] && tcp22_answers "$tailnet_address"; then
+if [ "$force_first" = 1 ]; then
+  : # --first-run: stage 1 whatever the tailnet address does
+elif [ -n "$tailnet_address" ] && tcp22_answers "$tailnet_address"; then
   mode=later
 fi
 
@@ -163,16 +231,25 @@ if [ "$mode" = later ]; then
   info "later run: $host answers on the tailnet at $tailnet_address, skipping stage 1"
   args+=(--skip-tags stage1)
 else
-  if [ "$use_password" = 0 ] && [ ! -f /keys/bootstrap ]; then
-    if [ -z "$tailnet_address" ]; then
-      die "first run needs --password or --key (the server is not on the tailnet yet)."
-    fi
-    die "$host is expected on the tailnet at $tailnet_address, but that address does not answer on port 22.
+  if [ -z "$first_contact" ]; then
+    if [ -n "$tailnet_address" ] && [ "$force_first" = 0 ]; then
+      die "$host is expected on the tailnet at $tailnet_address, but that address does not answer on port 22.
 Likely causes: this machine is not on the tailnet; the tailnet's access rules do not let it reach the server;
 the server is down. Fix that, or give --password or --key to run stage 1 again over the public address."
+    elif [ -t 0 ]; then
+      first_contact="$(setup_helper login)" || exit $?
+    elif [ "$force_first" = 1 ]; then
+      die "first run needs --password or --key (--first-run runs stage 1 again over the public address)."
+    else
+      die "first run needs --password or --key (the server is not on the tailnet yet)."
+    fi
   fi
-  info "first run: connecting to $host over its public address"
-  if [ "$use_password" = 1 ]; then
+  if [ "$force_first" = 1 ]; then
+    info "first run (forced by --first-run): connecting to $host over its public address"
+  else
+    info "first run: connecting to $host over its public address"
+  fi
+  if [ "$first_contact" = password ]; then
     password="${HARDEN_SSH_PASSWORD:-}"
     if [ -z "$password" ]; then
       [ -t 0 ] || die "no password: set HARDEN_SSH_PASSWORD, or run the launcher from a terminal so it can ask."
@@ -188,11 +265,22 @@ the server is down. Fix that, or give --password or --key to run stage 1 again o
   # Tailscale auth key and admin console password. Both may be empty.
   auth_key="${TS_AUTHKEY:-}"
   if [ -z "$auth_key" ] && [ -t 0 ]; then
+    cat >&2 <<'EOF'
+
+The server joins your tailnet with a Tailscale auth key. Create one at
+https://login.tailscale.com/admin/settings/keys (Generate auth key; one-time is enough).
+This machine must be on the same tailnet, or the launcher cannot reach the server afterwards.
+EOF
     read -rsp "Tailscale auth key (leave empty if the server is already on the tailnet): " auth_key
     echo >&2
   fi
   admin_password="${HARDEN_ADMIN_PASSWORD:-}"
   if [ -z "$admin_password" ] && [ -t 0 ]; then
+    cat >&2 <<'EOF'
+
+The admin account can have a console password: the fallback login at your provider's web console
+once SSH is reachable over the tailnet only.
+EOF
     read -rsp "Console password for the admin account (leave empty to keep what it has): " admin_password
     echo >&2
     if [ -n "$admin_password" ]; then
@@ -220,8 +308,7 @@ fi
 unset TS_AUTHKEY HARDEN_ADMIN_PASSWORD HARDEN_SSH_PASSWORD HARDEN_VAULT_PASSWORD
 
 # --- run ---------------------------------------------------------------------------------------
-state_top="$state"
-while [ ! -e "$(dirname "$state_top")" ]; do state_top="$(dirname "$state_top")"; done # mkdir -p may create parents
+claim "$state"
 mkdir -p "$state"
 # Host keys live in the state dir. Fresh connections (no ControlMaster) are ansible.cfg's ssh_args;
 # Ansible appends these to them.
