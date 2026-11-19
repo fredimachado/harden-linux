@@ -23,10 +23,51 @@ At the end, SSH accepts keys only, over the tailnet. Public traffic reaches only
 - **A Tailscale auth key.** See [Tailscale auth key](#tailscale-auth-key).
 - **A supported distribution** on the server: Ubuntu 22.04 or 24.04, Debian 12 or 13. The first step on the server reads `/etc/os-release` and refuses anything else before the server is changed.
 - **First contact:** a root account, or a sudo-capable user, that accepts either a password or a key on port 22 at the public address.
-- **An admin key pair.** The public half goes in the inventory. The private half stays on your machine (default `~/.ssh/id_ed25519`). The gate logs in with it, so the launcher must be able to use it.
+- **An admin key pair.** The private half stays on your machine. By default the launcher uses the first of `~/.ssh/id_ed25519` and `~/.ssh/id_rsa` that exists. The gate logs in with it, so the launcher must be able to use it. The guided setup takes the public half from that key; written by hand, the public half goes in the inventory. With no key at all, no inventory yet and a terminal, the launcher offers to create `~/.ssh/id_ed25519` with `ssh-keygen -t ed25519`. It never overwrites a file.
 - **A shell for the launcher:** `bash` for `harden.sh` (Linux, macOS or Git Bash on Windows), or PowerShell 7 or Windows PowerShell 5.1 for `harden.ps1`.
 
 ## Quick start
+
+### Guided setup
+
+The easiest first run. The launcher asks a few questions, writes the inventory for you and starts the first run. It needs a terminal.
+
+1. From the repository root, run the launcher with no arguments:
+
+   ```bash
+   ./harden.sh
+   ```
+
+   ```powershell
+   .\harden.ps1
+   ```
+
+   The guided setup starts when you give no host and `inventory/hosts.yml` does not exist. If you have no SSH key in `~/.ssh`, the launcher first offers to create one (`ssh-keygen -t ed25519`). It never overwrites a file that exists.
+
+2. Answer the questions. A default is shown in brackets; Enter accepts it.
+
+   | Question | Meaning |
+   | --- | --- |
+   | `Server address (public IP or host name)` | The launcher checks that port 22 answers there. If it does not, it asks `Use it anyway?`. |
+   | `Name for this server` | Default `server1`. It becomes the host name in the inventory, the server's name on the tailnet and the name of its file in `.state/`. |
+   | `User to log in as now` | Default `root`. The account for first contact. |
+   | `Log in with  1) password  2) your SSH key` | Default `1`. Not asked when you gave `--password` or `--key`. Choosing 2 logs in with your admin key, so choose it only if your provider installed that key. Otherwise give `--key PATH` on the command line. |
+   | `Admin account to create` | Default `deploy`. Not `root`. |
+   | `Ports to keep open to the public` | For example `80,443` or `53/udp`. A port with no protocol is TCP. Empty means no public ports. |
+
+   The admin public key is not a question. The launcher shows the key it will install (`Admin SSH key to install for <admin>: ...`), taken from your admin private key, so there is nothing to paste.
+
+3. Read the summary. It ends with a reminder that public SSH is closed at the end of the run. `Save and start?` with `y` writes `inventory/hosts.yml` and goes straight into the first run. `n` writes nothing and stops with exit status 64.
+
+The inventory holds only these answers and the admin public key. A password or an auth key is never written to it. To change a setting the questions do not cover, such as the [optional hardening](#optional-hardening), edit `inventory/hosts.yml` and run the launcher again. The guided setup does not start again while that file exists.
+
+The first run then asks for the secrets. See [What the first run asks](#what-the-first-run-asks).
+
+Without a terminal the guided setup is refused with a message that points to it. It is also refused when no admin key can be found and you decline to create one.
+
+### Write the inventory yourself
+
+For a server you set up without a terminal, for several servers, or to set optional variables before the first run.
 
 1. Copy the example inventory to the path the launcher reads. The copy is git-ignored.
 
@@ -72,36 +113,56 @@ At the end, SSH accepts keys only, over the tailnet. Public traffic reaches only
    .\harden.ps1 web1 -Key ~\.ssh\id_ed25519
    ```
 
-   `--password` and `--key` cannot be combined. With `--key`, that file is also the admin key unless you give `--admin-key`.
+   `--password` and `--key` cannot be combined. With `--key`, that file is also the admin key unless you give `--admin-key`. On a terminal you can give neither, and the launcher asks. While `web1` is the only host in the inventory you can also leave its name out.
 
-   When a terminal is attached, and the value is not already in the environment, the launcher asks for:
-   - **The Tailscale auth key.** Leave it empty if the server is already on the tailnet.
-   - **The SSH password** of the bootstrap user (only with `--password`).
-   - **The console password of the admin account**, typed twice. This is the break-glass password. Leave it empty to keep the account's existing password. A new account with no password stops the run at the break-glass check in stage 2, before anything is locked down.
+### What the first run asks
 
-   Without a terminal, set `TS_AUTHKEY`, `HARDEN_SSH_PASSWORD` and `HARDEN_ADMIN_PASSWORD` in the environment instead. An SSH password that is neither in the environment nor typed at a prompt stops the run.
+When a terminal is attached, and the value is not already in the environment, the launcher asks for these, in this order:
 
-5. Later runs need no credentials:
+- **How you log in** (only when you gave neither `--password` nor `--key`): `How do you log in to the server today?  1) password  2) SSH key`. Answer 2 only if your provider installed your admin key. For another key, give `--key PATH`.
+- **The SSH password** of the bootstrap user (password login only).
+- **The Tailscale auth key.** Leave it empty if the server is already on the tailnet. Before the prompt, the launcher prints where to create a key (`https://login.tailscale.com/admin/settings/keys`) and that this machine must be on the same tailnet.
+- **The console password of the admin account**, typed twice. This is the break-glass password. Before the prompt, the launcher prints a short note on why it exists. Leave it empty to keep the account's existing password. A new account with no password stops the run at the break-glass check in stage 2, before anything is locked down.
 
-   ```bash
-   ./harden.sh web1
-   ```
+The explanatory lines are not printed when the value comes from the environment. Without a terminal, set `TS_AUTHKEY`, `HARDEN_SSH_PASSWORD` and `HARDEN_ADMIN_PASSWORD` in the environment instead, and give `--password` or `--key`. An SSH password that is neither in the environment nor typed at a prompt stops the run.
 
-   ```powershell
-   .\harden.ps1 web1
-   ```
+### Later runs
 
-   The launcher treats a run as a later run when it knows the server's tailnet address and that address answers on port 22. It knows the address from `.state/web1.json`, which the first run writes, or from `--tailnet-address`:
+Later runs need no credentials:
 
-   ```bash
-   ./harden.sh web1 --tailnet-address 100.x.y.z
-   ```
+```bash
+./harden.sh
+```
 
-   ```powershell
-   .\harden.ps1 web1 -TailnetAddress 100.x.y.z
-   ```
+```powershell
+.\harden.ps1
+```
 
-   A later run skips stage 1 and runs stages 2 and 3 over the tailnet as the admin. If the address is known but does not answer, the run stops with a message. Adding `--password` or `--key` takes effect only then: stage 1 runs again over the public address. When the known address answers, the run is a later run regardless of those options. To force a first run against a server whose tailnet address answers (for example to install a corrected admin key), delete `.state/<host>.json` and run the first-run command again. Keep `.state/`; without it you must pass `--tailnet-address` each time.
+With more than one host in the inventory, name the one you want (`./harden.sh web1`). With several hosts and no name, the launcher stops and lists them. With exactly one it uses it and prints `harden: using web1, the only host in inventory/hosts.yml`.
+
+The launcher treats a run as a later run when it knows the server's tailnet address and that address answers on port 22. It knows the address from `.state/web1.json`, which the first run writes, or from `--tailnet-address`:
+
+```bash
+./harden.sh web1 --tailnet-address 100.x.y.z
+```
+
+```powershell
+.\harden.ps1 web1 -TailnetAddress 100.x.y.z
+```
+
+A later run skips stage 1 and runs stages 2 and 3 over the tailnet as the admin. If the address is known but does not answer, the run stops with a message. Adding `--password` or `--key` takes effect only then: stage 1 runs again over the public address. When the known address answers, the run is a later run regardless of those options.
+
+To force a first run against a server whose tailnet address answers (for example to install a corrected admin key), add `--first-run`. The launcher skips the check of the tailnet address and runs stage 1 over the public address. If you gave neither `--password` nor `--key`, it asks how to log in.
+
+```bash
+./harden.sh web1 --first-run
+```
+
+```powershell
+.\harden.ps1 web1 -FirstRun
+```
+
+Deleting `.state/<host>.json` has the same effect. Keep `.state/`; without it you must pass `--tailnet-address` each time.
 
 ## Tailscale auth key
 
@@ -114,13 +175,28 @@ The join uses `TS_AUTHKEY` (or the prompt) and nothing else. The key is used onl
 
 ## Launcher reference
 
-Options. The host name is always the first argument.
+```bash
+./harden.sh [<host>] [--password | --key PATH] [--admin-key PATH] [--first-run] [--tailnet-address IP] [-- <ansible-playbook args>]
+```
+
+```powershell
+.\harden.ps1 [<host>] [-Password | -Key PATH] [-AdminKey PATH] [-FirstRun] [-TailnetAddress IP] [-AnsibleArgs '<ansible-playbook args>']
+```
+
+The host name, when given, is the first argument. It is optional:
+
+- With exactly one host in the inventory, the launcher uses it and prints `harden: using <host>, the only host in <inventory>`.
+- With several hosts, or none, it stops. With several, it lists their names.
+- With no host and no inventory file, a terminal gets the [guided setup](#guided-setup). Without a terminal the launcher stops and points to it.
+
+Options:
 
 | bash | PowerShell | Meaning |
 | --- | --- | --- |
 | `--password` | `-Password` | First contact with the bootstrap user's password. Taken from `HARDEN_SSH_PASSWORD` or prompted. |
 | `--key PATH` | `-Key PATH` | First contact with a private key. Copied to a 0600 file on a tmpfs, loaded into an ssh-agent, then removed. A key with a passphrase needs a terminal so the launcher can ask. |
-| `--admin-key PATH` | `-AdminKey PATH` | Private key of the admin account, used by the gate and by later runs. Default: the `--key` file if given, otherwise `~/.ssh/id_ed25519` if that file exists. |
+| `--admin-key PATH` | `-AdminKey PATH` | Private key of the admin account, used by the gate and by later runs. Default: the `--key` file if given, otherwise the first of `~/.ssh/id_ed25519` and `~/.ssh/id_rsa` that exists. |
+| `--first-run` | `-FirstRun` | Run the first-run path (stage 1, over the public address) even when the known tailnet address answers. The tailnet address is not probed. See [Later runs](#later-runs). |
 | `--tailnet-address IP` | `-TailnetAddress IP` | The server's tailnet IPv4 address. Used when `.state/<host>.json` is missing. |
 | `-- <args>` | `-AnsibleArgs '<args>'` | Extra `ansible-playbook` arguments, for example `-- -vv`. PowerShell takes one string with shell-style quoting, and a literal `--` does not work there. |
 
@@ -137,9 +213,9 @@ Environment variables:
 | `HARDEN_SECRETS` | Secrets file, relative to the repository root. Default `secrets.yml`. |
 | `HARDEN_DOCKER_ARGS` | Extra `docker run` arguments, split on whitespace. |
 
-Exit codes: a refusal made inside the container (missing inventory or host, conflicting options, missing password or vault password) exits with **64**, before Ansible connects to anything. A refusal made by the launcher itself (Docker not running, missing key file, bad options) exits with **1**. Otherwise the exit status is that of `ansible-playbook`.
+Exit codes: a refusal made inside the container (missing inventory or host, no host to choose, conflicting options, missing password or vault password, a guided setup that you decline) exits with **64**, before Ansible connects to anything. A refusal made by the launcher itself (Docker not running, missing key file, bad options) exits with **1**. Otherwise the exit status is that of `ansible-playbook`.
 
-Timing: when the launcher knows a tailnet address, it first tries TCP port 22 on that address, up to three times. This can take up to about 20 seconds before the run starts.
+Timing: when the launcher knows a tailnet address (and you did not give `--first-run`), it first tries TCP port 22 on that address, up to three times. This can take up to about 20 seconds before the run starts.
 
 Host keys: the launcher accepts a server's host key on first connection and keeps it in `.state/known_hosts`. Compare the fingerprint with your provider's console if that matters to you.
 
@@ -290,7 +366,7 @@ These have not been tested. Treat them as open until they are.
 - Console break-glass login on a real provider.
 - The macOS launcher.
 - The launcher run from Linux or WSL with a real checkout. The state-directory ownership fix has only been exercised on a Docker volume.
-- Interactive prompts on a real terminal, including the vault password prompt.
+- Interactive prompts on a real terminal, including the guided setup, the login question and the vault password prompt. The harness drives them on a pseudo-terminal. The offer to create an SSH key has been exercised for `harden.sh` only, not for `harden.ps1`.
 - `auditd`, the AppArmor check and the time-sync wait on a real kernel. The harness cannot run auditd, and it has no AppArmor.
 - `docker_lockdown` against real Docker forwarding traffic. The rules are checked; the traffic is not.
 - A full Ansible run through Docker Desktop, when the container reaches the tailnet through the host's Tailscale client. The container's MTU (1500) is larger than the tailnet's (1280), which can stall large transfers.

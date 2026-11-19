@@ -98,7 +98,7 @@ The reasoning behind all this (the two doors, the order of the stages, the break
 
 Work through this list before the first run.
 
-- [ ] **A server from a provider.** The tool does not create servers and never talks to a provider. You need the server's public IP, and the way you log in the first time: the `root` password, or an SSH key the provider installed. The first-contact account may also be a sudo-capable user such as `ubuntu` (set `bootstrap_user`). The server must run Ubuntu 22.04 or 24.04, or Debian 12 or 13.
+- [ ] **A server from a provider.** The tool does not create servers and never talks to a provider. You need the server's public IP, and the way you log in the first time: the `root` password, or an SSH key the provider installed. The first-contact account may also be a sudo-capable user such as `ubuntu` (the guided setup asks for it as "User to log in as now"; in the inventory it is `bootstrap_user`). The server must run Ubuntu 22.04 or 24.04, or Debian 12 or 13.
 - [ ] **Know where the provider's web console is.** This is your break-glass: if SSH and Tailscale both fail, the console is the only way in. Find it now, and check that you can open it. The tool cannot reach it for you.
 - [ ] **A Tailscale account, with Tailscale installed and connected on the machine you run the launcher from.** The launcher's container must reach the server's tailnet address, so your machine has to be on the tailnet. If `tailscale status` shows your machine as connected, you are set. Docker Desktop reaching the tailnet through the host's Tailscale client is part of what is [not verified](#7-what-has-not-been-verified).
 - [ ] **A Tailscale auth key, created by hand.** The tool cannot create one. You make it in the Tailscale admin console, in your browser. The tool joins the server with that key and nothing else: there is no browser login flow, and no OAuth client or tag option in the tool. Choosing the key's settings:
@@ -110,9 +110,9 @@ Work through this list before the first run.
   - The key itself has a lifetime too, chosen when you create it. Pick a short one. It is only used for the first join.
 - [ ] **Tailnet access rules that let your machine reach the server on TCP 22.** A new tailnet usually allows everything. If you or someone else wrote stricter rules, make sure your machine may reach the server's address on port 22, and remember that a tagged server is covered by the rules for its tag. The tool does not manage your rules. The gate fails with a message naming this as a likely cause.
 - [ ] **Docker installed and running** on your machine (Docker Desktop on Windows or macOS, Docker Engine on Linux). That is the only software the tool needs; Ansible lives inside the container.
-- [ ] **An SSH key pair for the admin account.** The public half (a line of text in a `.pub` file) goes into the inventory. The private half stays on your machine; by default the launcher uses `~/.ssh/id_ed25519`, or the file you name with `--admin-key`. Step c shows how to create one.
+- [ ] **An SSH key pair for the admin account.** The private half stays on your machine; by default the launcher uses the first of `~/.ssh/id_ed25519` and `~/.ssh/id_rsa` that exists, or the file you name with `--admin-key`. The guided setup takes the public half from it, so there is nothing to paste; if you write the inventory yourself, the public half (a line of text in a `.pub` file) goes into it. Step c shows how to create a key. If you have none, the launcher also offers to create one when you start it.
 - [ ] **A console password for the admin account, chosen and remembered.** The launcher asks for it on the first run. It is the break-glass password: you type it on the provider's web console if SSH and the tailnet fail. Choose something you can type reliably on a console that may use a different keyboard layout. Write it in a password manager. If you give none for a new account, the run stops in stage 2, before anything is locked down.
-- [ ] **A decision about which ports stay public.** For a web server, `["80/tcp", "443/tcp"]`. For a server that is only reached over the tailnet, none (`[]`). Do not list `22/tcp` unless you want public SSH to stay open. Also read the note on Docker in [step f](#f-choose-the-optional-hardening).
+- [ ] **A decision about which ports stay public.** For a web server, `80,443` in the guided setup (`["80/tcp", "443/tcp"]` in an inventory). For a server that is only reached over the tailnet, none (an empty answer, or `[]`). Do not list 22 (`22/tcp`) unless you want public SSH to stay open. Also read the note on Docker in [step e](#e-choose-the-optional-hardening).
 
 What the tool does for you, so the boundary is clear: it checks the inventory; checks the distribution; installs Python if missing; creates the admin user, sudo entry and key; installs Tailscale and joins the tailnet; proves the tailnet login before closing anything; upgrades packages; hardens SSH; configures the firewall; installs the optional hardening; arms and cancels the rollback timer; and verifies the result from the server and from your machine. It does not create servers, tailnets, auth keys, tags or access rules, it does not install your applications, and it does not reboot the server.
 
@@ -143,7 +143,7 @@ On Windows you can use PowerShell for `harden.ps1`, or Git Bash for `harden.sh`.
 
 ### c. Create the admin key pair
 
-Skip this step if you already have `~/.ssh/id_ed25519` and want to use it. Otherwise:
+Skip this step if you already have `~/.ssh/id_ed25519` (or `~/.ssh/id_rsa`) and want to use it. You can also skip it if you have no key: when you start the launcher in step f it offers to create one. Doing it here lets you see what is made. Otherwise:
 
 ```bash
 ssh-keygen -t ed25519 -C "you@laptop"
@@ -159,7 +159,7 @@ cat ~/.ssh/id_ed25519.pub
 Get-Content ~\.ssh\id_ed25519.pub
 ```
 
-On Windows run the same `ssh-keygen` command in PowerShell. The whole line, from `ssh-ed25519` to the comment at the end, goes into the inventory in step e.
+On Windows run the same `ssh-keygen` command in PowerShell. You only need to copy the public key line (from `ssh-ed25519` to the comment at the end) if you write the inventory yourself, as in the alternative in step f. The guided setup reads it from the key.
 
 ### d. Create the Tailscale auth key
 
@@ -172,39 +172,7 @@ Copy the key (it starts with `tskey-auth-`) and keep it somewhere safe for the n
 
 If you did not use a tag, expect the run to stop at the end of stage 1 with the key-expiry message (see [The node key expires](#the-node-key-expires)). That is the tool doing its job. You then open the machine's page in the admin console, turn off key expiry for it, and rerun the same command without credentials. How exactly Tailscale reports a node with expiry turned off is part of what has not been verified against the real service.
 
-### e. Write the inventory
-
-Copy the example to the path the launcher reads. The copy is git-ignored.
-
-```bash
-cp inventory/hosts.example.yml inventory/hosts.yml
-```
-
-```powershell
-Copy-Item inventory\hosts.example.yml inventory\hosts.yml
-```
-
-Edit `inventory/hosts.yml`. Here is the complete file for `web1`, a web server:
-
-```yaml
-all:
-  hosts:
-    web1:
-      public_address: 203.0.113.10
-      bootstrap_user: root
-      admin_username: deploy
-      admin_ssh_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... you@laptop"
-      public_ports: ["80/tcp", "443/tcp"]
-```
-
-- `web1` is the name you pass to the launcher. It is also the name the server gets on your tailnet.
-- Replace the whole `admin_ssh_public_key` value with your own line from the `.pub` file. A value that still has the `AAAA...` placeholder is refused in the validate step.
-- `bootstrap_user` is the account for first contact: `root`, or a sudo-capable user such as `ubuntu`.
-- `public_ports` is the list of ports reachable from the whole internet after the lockdown. Each entry is a port and a protocol, like `443/tcp`.
-
-The meaning of every variable is in [Configuration](../README.md#configuration). Several servers go in the same file under `hosts:`; see [section 6](#6-everyday-use-after-hardening).
-
-### f. Choose the optional hardening
+### e. Choose the optional hardening
 
 The `os_baseline` role always runs (unattended security upgrades, ufw, kernel hardening, journald limits). On top of that, these are **on by default**, and each can be turned off by adding a line under the host in the inventory:
 
@@ -230,11 +198,95 @@ A beginner on a normal (virtual-machine type) VPS can use the defaults. If your 
       os_baseline_require_time_sync: false
 ```
 
-### g. The first run
+The guided setup does not ask about these, so it uses the defaults. To change one before the first run, write the inventory yourself (the alternative in step f). Otherwise add the line to `inventory/hosts.yml` later and run the launcher again. On a container-type VPS the first run stops at the AppArmor or clock check, before anything is locked down; add the lines then (see [The AppArmor or clock check fails](#the-apparmor-or-clock-check-fails)).
 
-Set the auth key either in the environment or at a prompt. Typing it at the prompt keeps it out of your shell history, so the simplest way is to leave `TS_AUTHKEY` unset. (To use the environment instead: `export TS_AUTHKEY=tskey-auth-XXXXXXXX` in bash, `$env:TS_AUTHKEY = 'tskey-auth-XXXXXXXX'` in PowerShell.)
+### f. The first run
 
-Run the launcher with the root password:
+Run the launcher with no arguments. `inventory/hosts.yml` does not exist yet, so it starts the guided setup: a few questions, then the first run.
+
+```bash
+./harden.sh
+```
+
+```powershell
+.\harden.ps1
+```
+
+The launcher needs your admin private key, because it installs the matching public key on the server. By default it uses the first of `~/.ssh/id_ed25519` and `~/.ssh/id_rsa` that exists. If you have neither and skipped step c, it offers to create one before anything else (`No SSH key found in ~/.ssh. Create one now (ssh-keygen, ed25519)? [Y/n]`); answer `y`. The first launch then builds the runner image with Docker, quietly. This needs internet and can take a few minutes, and prints nothing while it builds. If your key has a passphrase, `ssh-add` asks for it before the first question.
+
+The questions come in this order. A default is in brackets; Enter accepts it.
+
+1. `Server address (public IP or host name):` Type `203.0.113.10`. The launcher checks that port 22 answers there. If it does not, it says so and asks `Use it anyway? [y/N]`. Answer `n` and retype the address unless you know why port 22 is silent.
+2. `Name for this server [server1]:` Type `web1`. This is the name you give the launcher later, and the name the server gets on your tailnet.
+3. `User to log in as now [root]:` Press Enter for `root`, or type the account your provider gave you, such as `ubuntu`. This is the account for first contact only.
+4. `Log in with  1) password  2) your SSH key [1]:` Type `1` if the provider gave you a password. Type `2` only if the provider installed your admin key on the server. For any other key, stop the launcher with Ctrl+C and start it again with `--key PATH --admin-key PATH` (the first is the key your provider installed, the second your admin key); the launcher then does not ask this question.
+5. `Admin account to create [deploy]:` Press Enter for `deploy`. This is the account you use from now on. It cannot be `root`, because root login is turned off.
+6. `Admin SSH key to install for deploy: ssh-ed25519 AAAAC3NzaC...xhV4LE+L you@laptop`. This is not a question. It shows the public key the launcher will install, taken from your admin private key, so there is nothing to paste. Check that it is your key.
+7. `Ports to keep open to the public, e.g. 80,443 (empty = none):` Type `80,443` for a web server, or press Enter for none. A number alone means TCP; write `53/udp` for UDP. Do not list 22 unless you want public SSH to stay open.
+
+Then the launcher prints a summary and asks for the last go-ahead:
+
+```
+Summary
+  server        203.0.113.10 (called web1)
+  first login   root, with a password
+  admin         deploy, key ssh-ed25519 AAAAC3NzaC...xhV4LE+L you@laptop
+  public ports  80/tcp, 443/tcp
+  inventory     inventory/hosts.yml (will be created)
+
+At the end of the run public SSH is closed: from then on the server is reached over the
+tailnet only. Keep your provider's console at hand as the fallback.
+Save and start? [y/N]:
+```
+
+Type `y` to write `inventory/hosts.yml` and start. Type `n` to stop: nothing is written and nothing has happened to the server. The file holds only your answers and the public key, never a password or an auth key.
+
+The first run then prints `harden: first run: connecting to web1 over its public address` and asks for the secrets, only those not already in the environment:
+
+1. `SSH password for the bootstrap user of web1:` Type the root password. Nothing is echoed. This question is asked only if you chose password login.
+2. `Tailscale auth key (leave empty if the server is already on the tailnet):` Before this prompt the launcher prints where to create a key (the page from step d). Paste `tskey-auth-XXXXXXXX`. Nothing is echoed. (To avoid typing it, set `TS_AUTHKEY` in the environment before you start: `export TS_AUTHKEY=tskey-auth-XXXXXXXX` in bash, `$env:TS_AUTHKEY = 'tskey-auth-XXXXXXXX'` in PowerShell. The launcher then does not print that explanation.)
+3. `Console password for the admin account (leave empty to keep what it has):` Before this prompt the launcher prints a short note on why the password exists. Type the break-glass password you chose. Nothing is echoed. Do not leave it empty on a new server.
+4. `Same password again:` Type it again. If the two differ the launcher stops with `harden: the two passwords differ`.
+
+Without a terminal (for example in a script) the guided setup does not run. Write the inventory yourself and set `TS_AUTHKEY`, `HARDEN_SSH_PASSWORD` and `HARDEN_ADMIN_PASSWORD` in the environment instead.
+
+If the run stops before it finishes, the inventory stays. Fix the cause and run `./harden.sh` again; see [section 5](#5-when-something-goes-wrong). To start the guided setup over, delete `inventory/hosts.yml`.
+
+#### Alternative: write the inventory yourself
+
+Use this to set the optional variables of step e before the first run, to prepare several servers, or to run without a terminal.
+
+Copy the example to the path the launcher reads. The copy is git-ignored.
+
+```bash
+cp inventory/hosts.example.yml inventory/hosts.yml
+```
+
+```powershell
+Copy-Item inventory\hosts.example.yml inventory\hosts.yml
+```
+
+Edit `inventory/hosts.yml`. Here is the complete file for `web1`, a web server:
+
+```yaml
+all:
+  hosts:
+    web1:
+      public_address: 203.0.113.10
+      bootstrap_user: root
+      admin_username: deploy
+      admin_ssh_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... you@laptop"
+      public_ports: ["80/tcp", "443/tcp"]
+```
+
+- `web1` is the name you pass to the launcher. It is also the name the server gets on your tailnet.
+- Replace the whole `admin_ssh_public_key` value with your own line from the `.pub` file (step c). A value that still has the `AAAA...` placeholder is refused in the validate step.
+- `bootstrap_user` is the account for first contact: `root`, or a sudo-capable user such as `ubuntu`.
+- `public_ports` is the list of ports reachable from the whole internet after the lockdown. Each entry is a port and a protocol, like `443/tcp`.
+
+The meaning of every variable is in [Configuration](../README.md#configuration). Several servers go in the same file under `hosts:`; see [section 6](#6-everyday-use-after-hardening).
+
+Set the auth key in the environment, or leave `TS_AUTHKEY` unset to be asked for it at the prompt (typing it there keeps it out of your shell history). Then name the host and the way of first contact. With the root password:
 
 ```bash
 ./harden.sh web1 --password
@@ -254,21 +306,9 @@ Or with an SSH key for first contact, instead of the password:
 .\harden.ps1 web1 -Key ~\.ssh\id_ed25519
 ```
 
-`--password` and `--key` cannot be combined. With `--key`, the same file is also used as the admin key unless you add `--admin-key PATH`. If your provider's key and your admin key are different files, give both: `--key PATH --admin-key PATH`. See [Launcher reference](../README.md#launcher-reference) for every option.
+`--password` and `--key` cannot be combined. With neither, a terminal is asked how to log in. With `--key`, the same file is also used as the admin key unless you add `--admin-key PATH`. If your provider's key and your admin key are different files, give both: `--key PATH --admin-key PATH`. If a key has a passphrase, `ssh-add` asks for it (twice if you used `--key` alone, because the same file is loaded as both the first-contact key and the admin key). The same questions as above follow, minus the ones the options already answer. See [Launcher reference](../README.md#launcher-reference) for every option, and [What the first run asks](../README.md#what-the-first-run-asks) for the secrets.
 
-The very first launch builds the runner image with Docker, quietly. This needs internet and can take a few minutes, and prints nothing while it builds.
-
-Then the launcher prints `harden: first run: connecting to web1 over its public address` and asks, in this order, only for what is not already in the environment:
-
-1. If your key has a passphrase, `ssh-add` asks for it (twice if you used `--key` alone, because the same file is loaded as both the first-contact key and the admin key).
-2. With `--password` only: `SSH password for the bootstrap user of web1:`. Type the root password. Nothing is echoed.
-3. `Tailscale auth key (leave empty if the server is already on the tailnet):`. Paste `tskey-auth-XXXXXXXX`. Nothing is echoed.
-4. `Console password for the admin account (leave empty to keep what it has):`. Type the break-glass password you chose. Nothing is echoed. Do not leave it empty on a new server.
-5. `Same password again:`. Type it again. If the two differ the launcher stops with `harden: the two passwords differ`.
-
-Without a terminal (for example in a script), set `TS_AUTHKEY`, `HARDEN_SSH_PASSWORD` and `HARDEN_ADMIN_PASSWORD` in the environment instead.
-
-### h. What you will see
+### g. What you will see
 
 Ansible prints a section per play, with a line per task. The plays, in order, have these names:
 
@@ -326,7 +366,7 @@ A `FAIL` line stops the run and leaves the timer armed, so the rollback will und
 
 **The recap.** Ansible ends with a `PLAY RECAP` line for `web1` with counts of `ok`, `changed`, `unreachable`, `failed`. `failed=0` and `unreachable=0` mean the run completed. The launcher exits with Ansible's status, so a non-zero exit means something stopped.
 
-### i. Check the result yourself
+### h. Check the result yourself
 
 The tool already checked, but look for yourself. The server's tailnet address is in `.state/web1.json` on your machine (or in the Tailscale admin console):
 
@@ -358,19 +398,19 @@ sudo /usr/local/sbin/harden-linux-verify
 
 At this point also store the console password in your password manager, and check that you can open the provider's web console, if you have not yet.
 
-### j. The second run, and making a change later
+### i. The second run, and making a change later
 
 Run the launcher again with no credentials:
 
 ```bash
-./harden.sh web1
+./harden.sh
 ```
 
 ```powershell
-.\harden.ps1 web1
+.\harden.ps1
 ```
 
-The launcher knows the server's tailnet address from `.state/web1.json`. It prints `harden: later run: web1 answers on the tailnet at 100.101.102.103, skipping stage 1`, then runs the gate and stages 2 and 3 over the tailnet. It asks for no credentials. With nothing to change, the recap shows `changed=0`, unless the package upgrade finds new updates. Running the tool again is safe at any time.
+While the inventory has only one host you can leave its name out. The launcher prints `harden: using web1, the only host in inventory/hosts.yml`. The launcher knows the server's tailnet address from `.state/web1.json`. It prints `harden: later run: web1 answers on the tailnet at 100.101.102.103, skipping stage 1`, then runs the gate and stages 2 and 3 over the tailnet. It asks for no credentials. With nothing to change, the recap shows `changed=0`, unless the package upgrade finds new updates. Running the tool again is safe at any time.
 
 To make a change, edit the inventory and run the same command. For example, to open one more port, add it to the list:
 
@@ -384,7 +424,7 @@ To make a change, edit the inventory and run the same command. For example, to o
 
 The run reconciles the firewall: new ports are opened and ports you removed from the list are closed. Every run that reaches stage 2 arms the rollback timer, so a change that cuts the run does not strand you. On an already confirmed server the timer restores the lockdown as it was before the run (your tailnet login keeps working); it does not open the public door.
 
-### k. Where things live afterwards
+### j. Where things live afterwards
 
 On your machine, in the repository:
 
@@ -413,9 +453,12 @@ Organised by what you see. In almost every case the server is either untouched o
 
 The launcher refuses before it contacts the server. Messages you may meet:
 
-- `harden: inventory file inventory/hosts.yml not found. Copy inventory/hosts.example.yml to inventory/hosts.yml and edit it.` You skipped step e, or you run the launcher from a different folder.
+- `harden: inventory file inventory/hosts.yml not found. Copy inventory/hosts.example.yml to inventory/hosts.yml and edit it.`, followed by a line that points to the guided setup. You named a host (`./harden.sh web1`) before the inventory exists. Run the launcher without a host to get the guided setup, or make the file as in the alternative of step f. It can also mean you run the launcher from a different folder.
+- `harden: no host given and no inventory file (inventory/hosts.yml). ...` You gave no host, there is no inventory, and the launcher has no terminal to ask on. Run it from a terminal window.
+- `harden: the guided setup installs your SSH public key on the server, and no admin key was found. ...` The guided setup needs your admin private key, and you declined to create one (or have none). Create one (step c) or give `--admin-key PATH`.
+- `harden: no host given, and the inventory inventory/hosts.yml has several hosts:` followed by the names. Name the one you want. The same message says `has no hosts` for an empty inventory.
 - `harden: host 'web1' is not in the inventory inventory/hosts.yml (or the file cannot be read):` followed by Ansible's explanation. Check the spelling of the name you passed (it is the key under `hosts:`), and the indentation of the YAML file (spaces only, no tabs).
-- `harden: first run needs --password or --key (the server is not on the tailnet yet).` The launcher has no saved tailnet address for this host, so it is a first run, and it needs a way to log in over the public address. Add `--password` or `--key PATH`.
+- `harden: first run needs --password or --key (the server is not on the tailnet yet).` The launcher has no saved tailnet address for this host, so it is a first run, and it needs a way to log in over the public address. On a terminal the launcher asks how to log in instead of printing this. Without a terminal, add `--password` or `--key PATH`.
 - `harden: --password and --key are two ways of making first contact; give one of them`.
 - `harden.sh: Docker is not running (or not installed). Start Docker and try again.` (`harden.ps1:` in PowerShell.) Start Docker Desktop or the Docker service and run again.
 - `harden.sh: key file not found: PATH`. The path after `--key` or `--admin-key` does not exist.
@@ -427,7 +470,7 @@ If validation fails, for example `admin_ssh_public_key must be a full public key
 
 ### The SSH password is wrong, or first contact fails
 
-Ansible reports `UNREACHABLE` for `web1` with a message such as `Permission denied` (the exact text comes from SSH). Check the password by logging in yourself (`ssh root@203.0.113.10`). Some providers refuse root password logins; then use `--key`. The public address in the inventory must be correct, and the provider's own firewall must allow port 22. Nothing was changed, so rerun with the right password.
+Ansible reports `UNREACHABLE` for `web1` with a message such as `Permission denied` (the exact text comes from SSH). Check the password by logging in yourself (`ssh root@203.0.113.10`). Some providers refuse root password logins; then use `--key`. The public address in the inventory must be correct, and the provider's own firewall must allow port 22. Nothing was changed, so rerun as described in [The first run stopped before the gate](#the-first-run-stopped-before-the-gate), with the right password.
 
 If you rebuilt the server and SSH warns that the host key changed, remove the old entry from `.state/known_hosts` (the launcher stores host keys there, not in your normal `known_hosts`).
 
@@ -437,7 +480,23 @@ If you rebuilt the server and SSH warns that the host key changed, remove the ol
 web1 is not on the tailnet yet and no Tailscale auth key was given. Set TS_AUTHKEY to an auth key and run again (or run from a terminal to be asked for it).
 ```
 
-You left the auth key prompt empty (or ran without a terminal and without `TS_AUTHKEY`), and the server was not already on the tailnet. Create a key (step d) and run the first-run command again. If the key is rejected (wrong, used, expired), `Run tailscale up` fails with Tailscale's own message; create a new key and run again with `--password` or `--key`.
+You left the auth key prompt empty (or ran without a terminal and without `TS_AUTHKEY`), and the server was not already on the tailnet. Create a key (step d) and rerun as described in [The first run stopped before the gate](#the-first-run-stopped-before-the-gate). If the key is rejected (wrong, used, expired), `Run tailscale up` fails with Tailscale's own message; create a new key and rerun the same way.
+
+### The first run stopped before the gate
+
+Stage 1 can stop before the gate: a wrong SSH password, a missing or rejected auth key, an unsupported distribution. Stage 1 writes the server's tailnet address to `.state/web1.json` only after the server has joined the tailnet. Until that file exists, the next run is a first run again, so run the same short command again:
+
+```bash
+./harden.sh
+```
+
+```powershell
+.\harden.ps1
+```
+
+(Name the host if the inventory has several.) On a terminal the launcher asks `How do you log in to the server today?  1) password  2) SSH key`, then the secrets, as in step f. Without a terminal, give `--password` or `--key PATH`. If the server already joined the tailnet before the run stopped, leave the auth key empty. Stage 1 is repeatable: it does not create a second user.
+
+If `.state/web1.json` already exists, the run got as far as the key-expiry check or the gate. A plain rerun is then a later run: see [The node key expires](#the-node-key-expires) and [The gate fails](#the-gate-fails).
 
 ### The node key expires
 
@@ -463,8 +522,18 @@ Go through the causes in this order:
 
 Then run again. What to type depends on the cause:
 
-- **Causes 1 to 3** (your machine, approval, access rules). Once fixed, the server's tailnet address answers, so a plain `./harden.sh web1` is enough: it is a later run, it skips stage 1 and goes straight to the gate. If the address still does not answer, the launcher prints `harden: web1 is expected on the tailnet at 100.101.102.103, but that address does not answer on port 22.` (see [below](#the-tailnet-address-does-not-answer-on-a-later-run)). Fix the connection, or rerun stage 1 with the same `--password` or `--key` as the first time. Stage 1 is repeatable: it does not create a second user, and with Tailscale already joined it needs no auth key, so leave both prompts empty.
-- **Cause 4** (wrong key). The address answers, so a plain rerun would skip stage 1 and never install the corrected key, and `--password` would be ignored. Correct `admin_ssh_public_key` in the inventory (or choose the right private key with `--admin-key`), delete `.state/web1.json` so that the launcher treats the next run as a first run, and run the first-run command again. Stage 1 installs the key.
+- **Causes 1 to 3** (your machine, approval, access rules). Once fixed, the server's tailnet address answers, so a plain `./harden.sh web1` is enough: it is a later run, it skips stage 1 and goes straight to the gate. If the address still does not answer, the launcher prints `harden: web1 is expected on the tailnet at 100.101.102.103, but that address does not answer on port 22.` (see [below](#the-tailnet-address-does-not-answer-on-a-later-run)). Fix the connection, or rerun stage 1 with `--first-run`; on a terminal the launcher asks how to log in (`--password` or `--key` answers that in advance). Stage 1 is repeatable: it does not create a second user, and with Tailscale already joined it needs no auth key, so leave both prompts empty.
+- **Cause 4** (wrong key). Two cases. If the public key in the inventory is the wrong one, correct `admin_ssh_public_key` and rerun with `--first-run`. The address answers, so without the flag a plain rerun would skip stage 1 and never install the corrected key, and `--password` would be ignored.
+
+  ```bash
+  ./harden.sh web1 --first-run
+  ```
+
+  ```powershell
+  .\harden.ps1 web1 -FirstRun
+  ```
+
+  The launcher runs stage 1 again over the public address and, on a terminal, asks how to log in; answer as the first time, and leave the auth key empty because the server is already on the tailnet. Stage 1 installs the key. If the inventory is right and you gave the wrong private key, a plain rerun with the right file (`./harden.sh web1 --admin-key PATH`) is enough, because the matching public key is already on the server.
 
 ### The run is cut during stage 2
 
@@ -492,7 +561,7 @@ web1: AppArmor is not enabled in the kernel. On a kernel or container without Ap
 web1: the system clock did not synchronize within a minute. If the clock belongs to the hypervisor or the container host, set os_baseline_require_time_sync: false.
 ```
 
-These checks run in the OS baseline, before the rollback timer is armed, so nothing has been locked down. If your server really should have AppArmor or a synchronized clock, find out why not. If it is a container-type VPS, add the named variable set to `false` to the host in the inventory (step f) and rerun.
+These checks run in the OS baseline, before the rollback timer is armed, so nothing has been locked down. If your server really should have AppArmor or a synchronized clock, find out why not. If it is a container-type VPS, add the named variable set to `false` to the host in the inventory (step e) and rerun.
 
 ### The break-glass check fails
 
@@ -512,7 +581,7 @@ the server is down. Fix that, or give --password or --key to run stage 1 again o
 
 The launcher knows the address, but port 22 there did not answer after up to three tries. First check that Tailscale is connected on your machine, that the server is up, and that your access rules allow you. `--password` or `--key` only helps if the public door is still open (a server that has not yet been through a confirmed lockdown). On a locked-down server, public SSH is closed, so use the provider's console (next section) if the tailnet cannot be reached.
 
-When the saved tailnet address does answer, the launcher treats the run as a later run and does not use `--password` or `--key`.
+When the saved tailnet address does answer, the launcher treats the run as a later run and does not use `--password` or `--key`, unless you add `--first-run`.
 
 ### "I am locked out"
 
@@ -536,9 +605,9 @@ If the account has no console password, you cannot log in on the console. Use th
 
 ## 6. Everyday use after hardening
 
-- **Rerun.** `./harden.sh web1` re-applies everything and fixes drift. It needs no credentials. See [Re-running and changing things](../README.md#re-running-and-changing-things).
-- **Change ports.** Edit `public_ports` and run again (step j). New ports open, removed ones close. The list the server last applied is in `/var/lib/harden-linux/public-ports`.
-- **Add another server.** Add another entry under `hosts:` in `inventory/hosts.yml`, with its own `public_address`, `admin_username`, `admin_ssh_public_key` and `public_ports`. The entry's name becomes its tailnet hostname. Create a new auth key (a single-use key is already used up) and run `./harden.sh web2 --password`. A run handles one host at a time.
+- **Rerun.** `./harden.sh web1` (or just `./harden.sh` while there is one host) re-applies everything and fixes drift. It needs no credentials. See [Re-running and changing things](../README.md#re-running-and-changing-things).
+- **Change ports.** Edit `public_ports` and run again (step i). New ports open, removed ones close. The list the server last applied is in `/var/lib/harden-linux/public-ports`.
+- **Add another server.** Add another entry under `hosts:` in `inventory/hosts.yml`, with its own `public_address`, `admin_username`, `admin_ssh_public_key` and `public_ports`. The entry's name becomes its tailnet hostname. Create a new auth key (a single-use key is already used up) and run `./harden.sh web2`; on a terminal the launcher asks how to log in, or add `--password` or `--key`. With two hosts in the inventory the name is required. A run handles one host at a time.
 - **Keep `.state/`.** It holds the tailnet addresses and the host keys. Without it, pass `--tailnet-address` every time.
 - **Alerts through CrowdSec.** The Telegram and Discord alerts are off by default. If you switch one on, its tokens go in `secrets.yml` at the repository root (git-ignored), which you can copy from `secrets.yml.example` and encrypt with ansible-vault. See [Secrets](../README.md#secrets).
 - **Turning a toggle off does not uninstall.** Setting `fail2ban_enabled: false` skips the role on later runs. It does not remove or stop fail2ban, and the checks no longer look at it.
@@ -546,7 +615,7 @@ If the account has no console password, you cannot log in on the console. Use th
 
 ## 7. What has not been verified
 
-The tool has been exercised in a container test harness (a simulated public network, a Headscale tailnet, a client machine and a fresh Ubuntu or Debian server with systemd). It has **not** been run on a real VPS with the real Tailscale service. The real provider's firewall, console and kernel, and Tailscale's real service, can behave differently from the harness. Several things in this guide, such as the key-expiry behaviour with real Tailscale, console break-glass on a real provider, and AppArmor, auditd and time synchronization on a real kernel, rest on the code and not on a real run. The README keeps the list in [Not verified](../README.md#not-verified).
+The tool has been exercised in a container test harness (a simulated public network, a Headscale tailnet, a client machine and a fresh Ubuntu or Debian server with systemd). It has **not** been run on a real VPS with the real Tailscale service. The real provider's firewall, console and kernel, and Tailscale's real service, can behave differently from the harness. Several things in this guide, such as the key-expiry behaviour with real Tailscale, console break-glass on a real provider, and AppArmor, auditd and time synchronization on a real kernel, rest on the code and not on a real run. The guided setup and the other questions have been driven only on a pseudo-terminal in the harness, not on a real terminal. The README keeps the list in [Not verified](../README.md#not-verified).
 
 So for your first real run, use a throwaway server (one you can delete and recreate), with the provider's web console open in another window, and do not put anything on it that you cannot lose. Treat the first run as a test of the tool. After it works on a throwaway server, use it on the real one.
 
@@ -560,4 +629,4 @@ So for your first real run, use a throwaway server (one you can delete and recre
 - **Gate.** The check between stage 1 and stage 2: a fresh key-only SSH login as the admin over the tailnet. If it fails, nothing is locked.
 - **Rollback timer.** A timer on the server, armed before the lockdown and cancelled only after verification. If it fires, the server goes back to its stage 1 state, or to its last confirmed lockdown if it had one.
 - **Drop-in.** A small configuration file in a folder that a program reads in addition to its main file. The tool writes its SSH settings to `/etc/ssh/sshd_config.d/00-harden-linux-hardening.conf` and never edits the main SSH configuration.
-- **Inventory.** The file `inventory/hosts.yml` that lists your servers and their settings. The name of an entry (here `web1`) is what you give the launcher.
+- **Inventory.** The file `inventory/hosts.yml` that lists your servers and their settings. The name of an entry (here `web1`) is what you give the launcher. You can leave it out while the inventory has only one host.
