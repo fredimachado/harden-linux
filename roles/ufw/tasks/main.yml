@@ -24,7 +24,7 @@
 - name: Work out which public rules are no longer declared
   ansible.builtin.set_fact:
     ufw_stale_ports: >-
-      {{ ((ufw_applied.content | b64decode).split() if ufw_applied.content is defined else [])
+      {{ ((ufw_applied.content | b64decode).splitlines() | select | list if ufw_applied.content is defined else [])
          | difference(firewall_public_allowed) }}
 
 # Recorded before any rule is added, so a run cut off half way still leaves a list that covers every
@@ -54,11 +54,13 @@
     default: allow
     direction: outgoing
 
+# An entry is "port/proto" or "port/proto from source".
 - name: Allow the declared public ports
   community.general.ufw:
     rule: allow
     port: "{{ item.split('/')[0] }}"
-    proto: "{{ item.split('/')[1] }}"
+    proto: "{{ item.split()[0].split('/')[1] }}"
+    from_ip: "{{ (item.split(' from ') + ['any'])[1] }}"
     comment: "{{ managed_prefix }}-public"
   loop: "{{ firewall_public_allowed }}"
 
@@ -66,7 +68,8 @@
   community.general.ufw:
     rule: allow
     port: "{{ item.split('/')[0] }}"
-    proto: "{{ item.split('/')[1] }}"
+    proto: "{{ item.split()[0].split('/')[1] }}"
+    from_ip: "{{ (item.split(' from ') + ['any'])[1] }}"
     delete: true
   loop: "{{ ufw_stale_ports }}"
 

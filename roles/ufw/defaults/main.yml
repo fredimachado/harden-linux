@@ -1,3 +1,4 @@
 ---
-# The ports (port/proto) the firewall allowed from the public internet on the last run.
+# The rules (one per line, as in firewall_public_allowed) the firewall allowed from the public internet
+# on the last run.
 ufw_applied_ports_file: "{{ managed_state_dir }}/public-ports"

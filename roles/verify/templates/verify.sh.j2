@@ -20,14 +20,19 @@ sshd_uses() { sshd -T 2>/dev/null | grep -qx "$1"; }
 tailscale_running() {
   tailscale status --json | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("BackendState") == "Running" else 1)'
 }
-# The "To" part of every ALLOW rule that applies to any source, except the tailnet interface rule.
+# Every ALLOW rule that applies to any source, except the tailnet interface rule, as its "To" part; and
+# every rule of the playbook that names a source, as "To from source". A rule with a source that someone
+# else added is not public and is left out.
 public_allowed() {
-  ufw status | sed -e 's/#.*//' -e 's/ (v6)//g' | awk '
+  ufw status | sed -e 's/ (v6)//g' | awk '
     /ALLOW/ {
+      managed = /# {{ managed_prefix }}-public *$/
+      sub(/ *#.*/, "")
       to = $0
       sub(/ +ALLOW.*/, "", to)
       gsub(/ +/, " ", to)
-      if ($NF == "Anywhere" && to != "Anywhere on tailscale0") print to
+      if ($NF == "Anywhere") { if (to != "Anywhere on tailscale0") print to }
+      else if (managed) print to " from " $NF
     }' | LC_ALL=C sort -u
 }
 public_ports_are_exactly() { [ "$(echo $(public_allowed))" = "$1" ]; }

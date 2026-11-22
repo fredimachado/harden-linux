@@ -229,7 +229,7 @@ Set these in the host entry of `inventory/hosts.yml`. Any variable in `group_var
 | `bootstrap_user` | `root` | Account for first contact. A sudo-capable user such as `ubuntu` also works. |
 | `admin_username` | none, required | The admin account. Lowercase letters, digits, `_` and `-`, not `root`. |
 | `admin_ssh_public_key` | none, required | The full public key line of the admin key. |
-| `public_ports` | `[]` | Ports open to the public internet after the lockdown, for example `["80/tcp", "443/tcp"]`. Empty means nothing is public. |
+| `public_ports` | `[]` | Ports open to the public internet after the lockdown, for example `["80/tcp", "443/tcp"]`. Empty means nothing is public. An entry can be open to one source only, see [Ports open to some sources only](#ports-open-to-some-sources-only). |
 | `tailscale_direct_connections` | `false` | Also allow `41641/udp` from anywhere, so Tailscale can use direct paths. |
 | `tailscale_allow_key_expiry` | `false` | Accept a node key that expires. See [Tailscale auth key](#tailscale-auth-key). |
 | `tailscale_login_server` | `""` | Headscale control server URL. Empty means Tailscale's service. |
@@ -241,7 +241,23 @@ Set these in the host entry of `inventory/hosts.yml`. Any variable in `group_var
 
 Do not change `managed_prefix` after the first run. It renames every file the roles write, and the roles do not remove the files written under the old name.
 
-Putting `22/tcp` in `public_ports` keeps public SSH open. `verify` then skips its check that public SSH is closed.
+Putting `22/tcp` in `public_ports`, with or without a source, keeps public SSH open. `verify` then skips its check that public SSH is closed.
+
+### Ports open to some sources only
+
+An entry of `public_ports` can end in `from` and a source. The port is then open to that source and to nobody else on the public internet.
+
+```yaml
+      public_ports:
+        - "80/tcp"
+        - "443/tcp from 203.0.113.0/24"
+        - "443/tcp from 198.51.100.7"
+```
+
+- The source is one IPv4 address, or an IPv4 network written as its first address and a prefix (`203.0.113.0/24`, not `203.0.113.5/24`). IPv6 sources are not supported.
+- For several sources, write one entry for each.
+- The usual case is a web server behind a proxy or CDN. List the provider's published ranges, and the server answers on that port only when the request comes through the provider. Cloudflare publishes its ranges at `https://www.cloudflare.com/ips-v4`.
+- The playbook does not fetch or refresh such a list. When the provider changes its ranges, edit `public_ports` and run again.
 
 ### Optional hardening
 

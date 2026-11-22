@@ -12,4 +12,5 @@ all:
       # Public key of that admin (the private half is --admin-key, default ~/.ssh/id_ed25519).
       admin_ssh_public_key: "ssh-ed25519 AAAA... you@laptop"
       # Ports left open to the public after the lockdown, e.g. ["80/tcp", "443/tcp"]. Empty = nothing public.
+      # Open to one source only: "443/tcp from 203.0.113.0/24".
       public_ports: []

@@ -8,7 +8,8 @@ managed_state_dir: "/var/lib/{{ managed_prefix }}"
 # The account used for the first contact (stage 1). A sudo-capable user such as "ubuntu" also works.
 bootstrap_user: root
 
-# Ports left open to the public internet after the lockdown, e.g. ["80/tcp", "443/tcp"].
+# Ports left open to the public internet after the lockdown, e.g. ["80/tcp", "443/tcp"]. An entry can
+# name the one source it is open to: "443/tcp from 203.0.113.0/24" (an IPv4 address or network).
 public_ports: []
 
 # Tailscale control server. Empty = Tailscale's own; set it for Headscale.
@@ -57,8 +58,12 @@ break_glass_user: "{{ admin_username }}"
 # true = also allow 41641/udp from anywhere, so Tailscale can use direct WireGuard paths.
 tailscale_direct_connections: false
 
-# Everything the firewall allows from the public internet (the ufw role applies it, verify checks it).
-firewall_public_allowed: "{{ (public_ports + (['41641/udp'] if tailscale_direct_connections | bool else [])) | unique | sort }}"
+# Everything the firewall allows from the public internet (the ufw role applies it, verify checks it):
+# one rule per entry, "port/proto" or "port/proto from source". ufw shows a /32 as the bare address, so
+# that is the form kept here.
+firewall_public_allowed: >-
+  {{ (public_ports | map('regex_replace', '/32$', '') | list
+      + (['41641/udp'] if tailscale_direct_connections | bool else [])) | unique | sort }}
 
 # --- Additional hardening ------------------------------------------------------------------------
 

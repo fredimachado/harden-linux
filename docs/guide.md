@@ -282,7 +282,7 @@ all:
 - `web1` is the name you pass to the launcher. It is also the name the server gets on your tailnet.
 - Replace the whole `admin_ssh_public_key` value with your own line from the `.pub` file (step c). A value that still has the `AAAA...` placeholder is refused in the validate step.
 - `bootstrap_user` is the account for first contact: `root`, or a sudo-capable user such as `ubuntu`.
-- `public_ports` is the list of ports reachable from the whole internet after the lockdown. Each entry is a port and a protocol, like `443/tcp`.
+- `public_ports` is the list of ports reachable from the whole internet after the lockdown. Each entry is a port and a protocol, like `443/tcp`. An entry can also be open to one source only, like `443/tcp from 203.0.113.0/24`. See [Ports open to some sources only](../README.md#ports-open-to-some-sources-only).
 
 The meaning of every variable is in [Configuration](../README.md#configuration). Several servers go in the same file under `hosts:`; see [section 6](#6-everyday-use-after-hardening).
 

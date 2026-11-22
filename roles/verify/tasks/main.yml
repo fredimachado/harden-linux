@@ -38,7 +38,7 @@
     connect_timeout: 3
   delegate_to: localhost
   become: false
-  when: "'22/tcp' not in public_ports"
+  when: public_ports | select('match', '22/tcp( |$)') | list | length == 0
 
 # The play connects over the tailnet with the key only (site.yml), on a fresh connection.
 - name: Log in over the tailnet with the key
