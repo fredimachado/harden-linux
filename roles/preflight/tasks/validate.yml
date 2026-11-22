@@ -64,6 +64,17 @@
     quiet: true
   loop: "{{ public_ports }}"
 
+# Not a string = YAML read an unquoted time as a number (12:30 is 750).
+- name: Check os_baseline_auto_reboot_time
+  ansible.builtin.assert:
+    that:
+      - os_baseline_auto_reboot_time is string
+      - os_baseline_auto_reboot_time is match('^(([01][0-9]|2[0-3]):[0-5][0-9])?$')
+    fail_msg: >-
+      {{ inventory_hostname }}: os_baseline_auto_reboot_time '{{ os_baseline_auto_reboot_time }}' is not a quoted
+      24-hour time such as "04:30". Leave it empty for no automatic reboot.
+    quiet: true
+
 - name: Check os_baseline_timezone
   ansible.builtin.assert:
     that:

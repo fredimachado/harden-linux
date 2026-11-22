@@ -33,7 +33,7 @@ You run one command on your own computer. The command starts a Docker container 
 - An admin user, `deploy`, with your SSH key and passwordless `sudo`. The user also has a console password, used only if everything else fails.
 - SSH accepts keys only, only for `deploy`, and root login is refused. The server is reachable over your tailnet (your private Tailscale network).
 - The firewall denies all incoming traffic except what arrives over Tailscale and the ports you listed in `public_ports` (for a web server, 80 and 443). Public SSH on port 22 is closed.
-- Security updates install automatically (the tool never reboots the server by itself), and the packages were upgraded once during the run.
+- Security updates install automatically, and the packages were upgraded once during the run. The server is rebooted only if you set a time for it.
 - Kernel network hardening, persistent and size-limited system logs, and a synchronized clock.
 - Optional extras, on by default: IPv6 off, fail2ban (bans repeated SSH failures), CrowdSec, auditd (audit trail), and firewall rules that keep Docker-published ports off the public interface. See [Optional hardening](../README.md#optional-hardening).
 
@@ -189,7 +189,7 @@ The `os_baseline` role always runs (unattended security upgrades, ufw, kernel ha
 
 **Docker note.** With `docker_lockdown_enabled` on, new connections from the public interface to ports that Docker containers publish are dropped, even when that port is in `public_ports`. `public_ports` opens ports for services that run directly on the host. If you plan to publish container ports to the world, read [Optional hardening](../README.md#optional-hardening) first.
 
-Off by default, for later: `tailscale_direct_connections` (also allow `41641/udp` so Tailscale can use direct paths), `ssh_allow_tcp_forwarding` (set `true` for SSH port forwarding and remote editors), `os_baseline_timezone` (the server's timezone, for example `UTC`), and the CrowdSec Telegram and Discord alerts.
+Off by default, for later: `tailscale_direct_connections` (also allow `41641/udp` so Tailscale can use direct paths), `ssh_allow_tcp_forwarding` (set `true` for SSH port forwarding and remote editors), `os_baseline_timezone` (the server's timezone, for example `UTC`), `os_baseline_auto_reboot_time` (a time such as `"04:30"` at which the server reboots when an update needs it), and the CrowdSec Telegram and Discord alerts.
 
 A beginner on a normal (virtual-machine type) VPS can use the defaults. If your VPS is a container type, add to the host entry:
 
@@ -611,7 +611,7 @@ If the account has no console password, you cannot log in on the console. Use th
 - **Keep `.state/`.** It holds the tailnet addresses and the host keys. Without it, pass `--tailnet-address` every time.
 - **Alerts through CrowdSec.** The Telegram and Discord alerts are off by default. If you switch one on, its tokens go in `secrets.yml` at the repository root (git-ignored), which you can copy from `secrets.yml.example` and encrypt with ansible-vault. See [Secrets](../README.md#secrets).
 - **Turning a toggle off does not uninstall.** Setting `fail2ban_enabled: false` skips the role on later runs. It does not remove or stop fail2ban, and the checks no longer look at it.
-- **Updates.** Security updates install automatically without rebooting. Each run also does a full package upgrade unless you turned that off, and reboots are yours to schedule.
+- **Updates and reboots.** Security updates install automatically, and each run also does a full package upgrade unless you turned that off. A new kernel is not in use until the server reboots. The checks at the end of a run print `WARN  a reboot is pending` when one is due. Reboot with `sudo reboot`, or set `os_baseline_auto_reboot_time` and let the server do it. See [Reboots](../README.md#reboots).
 
 ## 7. What has not been verified
 

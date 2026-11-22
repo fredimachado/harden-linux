@@ -245,13 +245,14 @@ Putting `22/tcp` in `public_ports` keeps public SSH open. `verify` then skips it
 
 ### Optional hardening
 
-The `os_baseline` role always runs. It installs unattended-upgrades and ufw, enables security-only unattended upgrades with no automatic reboot, applies kernel hardening (SYN cookies, no redirects, reverse-path filtering, martian logging), and keeps persistent journald logs capped at 500 MB. The toggles below control the rest.
+The `os_baseline` role always runs. It installs unattended-upgrades and ufw, enables security-only unattended upgrades, applies kernel hardening (SYN cookies, no redirects, reverse-path filtering, martian logging), and keeps persistent journald logs capped at 500 MB. The toggles below control the rest.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `os_baseline_upgrade_packages` | `true` | Runs a full `apt` dist-upgrade and autoremove on each run, before the rollback timer is armed. |
 | `os_baseline_require_apparmor` | `true` | Fails unless AppArmor is enabled with enforcing profiles. Set `false` on kernels without AppArmor, such as LXC or OpenVZ. |
 | `os_baseline_require_time_sync` | `true` | Waits for the clock to synchronize. Installs systemd-timesyncd unless another time daemon is present. Set `false` where the clock belongs to the host. |
+| `os_baseline_auto_reboot_time` | `""` | A quoted time such as `"04:30"`, in the server's timezone. unattended-upgrades then reboots the server at that time when an installed update needs it. Empty means nothing reboots the server. See [Reboots](#reboots). |
 | `os_baseline_timezone` | `""` | The server's timezone, for example `UTC` or `Europe/Lisbon`. Empty keeps the one the image came with. |
 | `disable_ipv6_enabled` | `true` | Turns IPv6 off in sysctl and in ufw. Refuses if the tailnet address is not IPv4. |
 | `fail2ban_enabled` | `true` | Bans repeated SSH failures for an hour, through ufw. The tailnet is never banned. |
@@ -320,7 +321,7 @@ After an automatic rollback, the next run arms a new timer and runs stages 2 and
 sudo /usr/local/sbin/harden-linux-verify
 ```
 
-It prints an OK or FAIL line for each check, and exits non-zero if any check failed.
+It prints an OK or FAIL line for each check, and exits non-zero if any check failed. A `WARN` line reports a pending reboot and does not fail the checks.
 
 | Path on the server | What it is |
 | --- | --- |
@@ -347,6 +348,16 @@ sudo /usr/local/sbin/harden-linux-restart-sshd
 
 These commands open the server the same way that rollback does. Every run arms a rollback timer, so nothing else needs resetting. Find the cause, then run the launcher again.
 
+## Reboots
+
+Security updates install by themselves, and each run upgrades every package. A new kernel or system library is not in use until the server reboots. Nothing reboots the server unless you ask for it.
+
+- When an installed update waits for a reboot, the checks print `WARN  a reboot is pending` with the packages that asked for it. You see the line at the end of every run and when you run `harden-linux-verify` yourself.
+- To reboot by hand, run `sudo reboot` over the tailnet. Tailscale, the firewall and the hardening services start again at boot.
+- To reboot automatically, set `os_baseline_auto_reboot_time` to a quoted time such as `"04:30"`. unattended-upgrades then reboots the server at that time on a day when an update needs it. Quote the value: YAML reads a bare `12:30` as the number 750.
+
+Do not start a run close to the automatic reboot time. The rollback timer does not survive a reboot.
+
 ## Re-running and changing things
 
 - Running the launcher again is idempotent: it converges on the same state. The test harness checks that a second run changes nothing.
@@ -369,6 +380,7 @@ These have not been tested. Treat them as open until they are.
 - The launcher run from Linux or WSL with a real checkout. The state-directory ownership fix has only been exercised on a Docker volume.
 - Interactive prompts on a real terminal, including the guided setup, the login question and the vault password prompt. The harness drives them on a pseudo-terminal. The offer to create an SSH key has been exercised for `harden.sh` only, not for `harden.ps1`.
 - `auditd`, the AppArmor check and the time-sync wait on a real kernel. The harness cannot run auditd, and it has no AppArmor.
+- A reboot of a real server, by hand or by `os_baseline_auto_reboot_time`. The harness restarts the server's container, which starts systemd and every unit again but boots no kernel.
 - `docker_lockdown` against real Docker forwarding traffic. The rules are checked; the traffic is not.
 - A full Ansible run through Docker Desktop, when the container reaches the tailnet through the host's Tailscale client. The container's MTU (1500) is larger than the tailnet's (1280), which can stall large transfers.
 

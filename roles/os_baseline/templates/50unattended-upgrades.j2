@@ -1,4 +1,4 @@
-// Managed by {{ managed_prefix }} - security origins only; no automatic reboot.
+// Managed by {{ managed_prefix }} - security origins only; a reboot only at os_baseline_auto_reboot_time.
 {% if ansible_facts.distribution == 'Ubuntu' %}
 Unattended-Upgrade::Allowed-Origins {
         "${distro_id}:${distro_codename}-security";
@@ -13,6 +13,11 @@ Unattended-Upgrade::Origins-Pattern {
 {% endif %}
 Unattended-Upgrade::Package-Blacklist {
 };
+{% if os_baseline_auto_reboot_time | length > 0 %}
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "{{ os_baseline_auto_reboot_time }}";
+{% else %}
 Unattended-Upgrade::Automatic-Reboot "false";
+{% endif %}
 Unattended-Upgrade::Remove-Unused-Dependencies "true";
 Unattended-Upgrade::Remove-New-Unused-Dependencies "true";

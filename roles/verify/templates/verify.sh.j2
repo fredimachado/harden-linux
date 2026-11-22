@@ -1,6 +1,7 @@
 #!/bin/bash
 # Managed by {{ managed_prefix }}. Checks this server against what the playbook set up.
 # Every check prints OK or FAIL and all of them run; the exit status is non-zero if any failed.
+# A WARN line (a pending reboot) fails nothing.
 FAIL=0
 
 check() {
@@ -52,6 +53,15 @@ check "Tailscale is running" tailscale_running
 unattended_upgrades_on() { apt-config dump | grep -qx 'APT::Periodic::Unattended-Upgrade "1";'; }
 sysctl_is() { [ "$(sysctl -n "$1" 2>/dev/null)" = "$2" ]; }
 check "unattended-upgrades is enabled" unattended_upgrades_on
+{% if os_baseline_auto_reboot_time | length > 0 %}
+auto_reboot_at() {
+  local conf
+  conf="$(apt-config dump)"
+  grep -qx 'Unattended-Upgrade::Automatic-Reboot "true";' <<<"$conf" &&
+    grep -qx "Unattended-Upgrade::Automatic-Reboot-Time \"$1\";" <<<"$conf"
+}
+check "unattended-upgrades reboots at {{ os_baseline_auto_reboot_time }} when an update needs it" auto_reboot_at {{ os_baseline_auto_reboot_time }}
+{% endif %}
 {% for key, value in os_baseline_sysctl.items() %}
 check "sysctl {{ key }} is {{ value }}" sysctl_is {{ key }} {{ value }}
 {% endfor %}
@@ -126,6 +136,14 @@ docker_user_drops_public() {
 check "DOCKER-USER accepts the tailnet interface" docker_user_accepts_tailnet
 check "DOCKER-USER drops new connections from the public interface" docker_user_drops_public
 {% endif %}
+
+# --- pending reboot -------------------------------------------------------------------------------
+# An installed update (a kernel, a system library) is not in use until the server reboots.
+if [ -e /var/run/reboot-required ]; then
+  echo "WARN  a reboot is pending ($(sort -u /var/run/reboot-required.pkgs 2>/dev/null | xargs)); {{
+    'unattended-upgrades reboots at ' ~ os_baseline_auto_reboot_time if os_baseline_auto_reboot_time | length > 0
+    else 'nothing reboots the server by itself' }}"
+fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "verification FAILED"

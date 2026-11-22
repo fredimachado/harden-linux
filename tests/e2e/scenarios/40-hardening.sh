@@ -168,6 +168,17 @@ assert_docker_user_chain
 assert_locked
 pass "second run: changed=0, DOCKER-USER unchanged"
 
+# 3b. a reboot, as far as a container can have one: it is restarted, so systemd starts every unit again
+# and /run is empty. The tailnet, the firewall and the hardening services must come back by themselves.
+docker restart "$_E2E_TARGET" >/dev/null
+e2e_client_can_connect "$(e2e_target_tailnet_ip)" 22 180 || fail "the tailnet path did not come back after the restart"
+assert_locked
+# The services need a moment after the boot; every check must pass once they are up.
+wait_on_target 120 /usr/local/sbin/harden-linux-verify ||
+  fail "the checks do not pass after the restart: $(e2e_target /usr/local/sbin/harden-linux-verify 2>&1 || true)"
+assert_docker_user_chain
+pass "restart: tailnet ssh works, public ssh closed, every check passes, DOCKER-USER rebuilt"
+
 # 4. toggles off again: the roles are skipped and verify says nothing about them; nothing is uninstalled
 e2e_write_inventory
 harden target
