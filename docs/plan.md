@@ -176,7 +176,7 @@ harden-linux/
 | `tailscale` | 1 and 2 | Installs Tailscale, joins the tailnet with an auth key, records the address, checks key expiry (at the end of stage 1 and again at the start of stage 2) | Always |
 | `tailnet_gate` | Gate | Proves a new SSH login over the tailnet as the admin user | Always |
 | `rollback_timer` | 2 and 3 | Arms the timed rollback before every lockdown, snapshotting a confirmed server first; cancels it after verification | Always |
-| `os_baseline` | 2 | Package upgrade (before the timer is armed, detached and polled), security-only unattended upgrades, sysctl hardening, journald limits, time sync, AppArmor checks | Always |
+| `os_baseline` | 2 | Package upgrade (before the timer is armed, detached and polled), security-only unattended upgrades, sysctl hardening, journald limits, an optional timezone, time sync, AppArmor checks | Always |
 | `ssh_hardening` | 2 | Key-only login, no root, `AllowUsers`, connection limits, in a drop-in named `00-<prefix>-hardening.conf` so it wins over cloud-init's `50-cloud-init.conf`. sshd is restarted through a script that compares the effective configuration with the one the daemon was started with. `AllowTcpForwarding` is a variable, since `no` breaks port forwarding and remote editors | Always |
 | `ufw` | 2 | Allow in on `tailscale0`, default deny, allow `public_ports` only, plus `41641/udp` for direct Tailscale connections when `tailscale_direct_connections` is on. Rules that are no longer declared are removed, using a record of the public ports kept on the server | Always |
 | `disable_ipv6` | 2 | Turns IPv6 off in sysctl and UFW | On by default |

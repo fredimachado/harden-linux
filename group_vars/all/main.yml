@@ -68,6 +68,8 @@ os_baseline_upgrade_packages: true
 os_baseline_require_apparmor: true
 # false where the clock belongs to the hypervisor or the container host.
 os_baseline_require_time_sync: true
+# The server's timezone, e.g. "UTC" or "Europe/Lisbon". Empty = leave the one the image came with.
+os_baseline_timezone: ""
 # Each of these roles is skipped when false; nothing already installed is removed.
 disable_ipv6_enabled: true
 fail2ban_enabled: true

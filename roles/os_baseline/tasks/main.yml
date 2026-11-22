@@ -103,6 +103,20 @@
     line: "{{ item.key | replace('.', '/') }}={{ item.value }}"
   loop: "{{ os_baseline_sysctl | dict2items }}"
 
+# --- timezone -----------------------------------------------------------------------------------
+- name: Set the timezone
+  when: os_baseline_timezone | length > 0
+  block:
+    # A minimal image has no zone files.
+    - name: Install the timezone data
+      ansible.builtin.apt:
+        name: tzdata
+        state: present
+
+    - name: Set the timezone
+      community.general.timezone:
+        name: "{{ os_baseline_timezone }}"
+
 # --- time sync ----------------------------------------------------------------------------------
 - name: Make sure the clock is synchronized
   when: os_baseline_require_time_sync | bool

@@ -64,6 +64,10 @@ check "AppArmor is enforcing profiles" apparmor_enforcing
 clock_synchronized() { [ "$(timedatectl show -p NTPSynchronized --value)" = yes ]; }
 check "the clock is synchronized" clock_synchronized
 {% endif %}
+{% if os_baseline_timezone | length > 0 %}
+timezone_is() { [ "$(timedatectl show -p Timezone --value)" = "$1" ]; }
+check "the timezone is {{ os_baseline_timezone }}" timezone_is {{ os_baseline_timezone }}
+{% endif %}
 {% if disable_ipv6_enabled | bool %}
 
 # --- disable_ipv6 ---------------------------------------------------------------------------------

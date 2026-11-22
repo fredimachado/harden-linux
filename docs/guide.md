@@ -189,7 +189,7 @@ The `os_baseline` role always runs (unattended security upgrades, ufw, kernel ha
 
 **Docker note.** With `docker_lockdown_enabled` on, new connections from the public interface to ports that Docker containers publish are dropped, even when that port is in `public_ports`. `public_ports` opens ports for services that run directly on the host. If you plan to publish container ports to the world, read [Optional hardening](../README.md#optional-hardening) first.
 
-Off by default, for later: `tailscale_direct_connections` (also allow `41641/udp` so Tailscale can use direct paths), `ssh_allow_tcp_forwarding` (set `true` for SSH port forwarding and remote editors), and the CrowdSec Telegram and Discord alerts.
+Off by default, for later: `tailscale_direct_connections` (also allow `41641/udp` so Tailscale can use direct paths), `ssh_allow_tcp_forwarding` (set `true` for SSH port forwarding and remote editors), `os_baseline_timezone` (the server's timezone, for example `UTC`), and the CrowdSec Telegram and Discord alerts.
 
 A beginner on a normal (virtual-machine type) VPS can use the defaults. If your VPS is a container type, add to the host entry:
 

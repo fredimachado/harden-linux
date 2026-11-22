@@ -252,6 +252,7 @@ The `os_baseline` role always runs. It installs unattended-upgrades and ufw, ena
 | `os_baseline_upgrade_packages` | `true` | Runs a full `apt` dist-upgrade and autoremove on each run, before the rollback timer is armed. |
 | `os_baseline_require_apparmor` | `true` | Fails unless AppArmor is enabled with enforcing profiles. Set `false` on kernels without AppArmor, such as LXC or OpenVZ. |
 | `os_baseline_require_time_sync` | `true` | Waits for the clock to synchronize. Installs systemd-timesyncd unless another time daemon is present. Set `false` where the clock belongs to the host. |
+| `os_baseline_timezone` | `""` | The server's timezone, for example `UTC` or `Europe/Lisbon`. Empty keeps the one the image came with. |
 | `disable_ipv6_enabled` | `true` | Turns IPv6 off in sysctl and in ufw. Refuses if the tailnet address is not IPv4. |
 | `fail2ban_enabled` | `true` | Bans repeated SSH failures for an hour, through ufw. The tailnet is never banned. |
 | `crowdsec_enabled` | `true` | CrowdSec with the iptables firewall bouncer, the sshd collection, and an allowlist that covers the tailnet. |

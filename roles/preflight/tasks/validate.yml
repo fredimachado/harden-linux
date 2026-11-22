@@ -64,6 +64,16 @@
     quiet: true
   loop: "{{ public_ports }}"
 
+- name: Check os_baseline_timezone
+  ansible.builtin.assert:
+    that:
+      - os_baseline_timezone is string
+      - os_baseline_timezone is match('^([A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*)?$')
+    fail_msg: >-
+      {{ inventory_hostname }}: os_baseline_timezone '{{ os_baseline_timezone }}' is not a timezone name such as
+      "UTC" or "Europe/Lisbon" (the names `timedatectl list-timezones` prints). Leave it empty to keep the server's.
+    quiet: true
+
 # The CrowdSec alert channels need their secrets (plain variables from secrets.yml or -e). A channel
 # switched on without them is refused here, before anything reaches the server.
 - name: Check the CrowdSec Telegram secrets
