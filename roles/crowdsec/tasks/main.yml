@@ -165,8 +165,6 @@
     owner: root
     group: root
     mode: "0644"
-  vars:
-    crowdsec_notifications: "{{ (['telegram'] if crowdsec_telegram_enabled | bool else []) + (['discord'] if crowdsec_discord_enabled | bool else []) }}"
   notify: Restart CrowdSec
 
 - name: Apply the CrowdSec configuration

@@ -5,9 +5,9 @@ filters:
 decisions:
  - type: ban
    duration: 4h
-{% if crowdsec_notifications | length > 0 %}
+{% if alert_channels | length > 0 %}
 notifications:
-{% for name in crowdsec_notifications %}
+{% for name in alert_channels %}
    - {{ name }}
 {% endfor %}
 {% endif %}
@@ -19,9 +19,9 @@ filters:
 decisions:
  - type: ban
    duration: 4h
-{% if crowdsec_notifications | length > 0 %}
+{% if alert_channels | length > 0 %}
 notifications:
-{% for name in crowdsec_notifications %}
+{% for name in alert_channels %}
    - {{ name }}
 {% endfor %}
 {% endif %}

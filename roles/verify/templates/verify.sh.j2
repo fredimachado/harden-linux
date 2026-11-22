@@ -141,6 +141,11 @@ docker_user_drops_public() {
 check "DOCKER-USER accepts the tailnet interface" docker_user_accepts_tailnet
 check "DOCKER-USER drops new connections from the public interface" docker_user_drops_public
 {% endif %}
+{% if alert_channels | length > 0 %}
+
+# --- the daily check ------------------------------------------------------------------------------
+check "the daily check is scheduled ({{ alert_channels | join(', ') }})" systemctl is-active --quiet {{ verify_alert_unit }}.timer
+{% endif %}
 
 # --- pending reboot -------------------------------------------------------------------------------
 # An installed update (a kernel, a system library) is not in use until the server reboots.

@@ -10,6 +10,10 @@
     group: root
     mode: "0700"
 
+# Before the checks run: one of them is that the timer is there.
+- name: Set up the daily check
+  ansible.builtin.import_tasks: alert.yml
+
 - name: Run the checks on the server
   ansible.builtin.command: "{{ verify_script }}"
   register: verify_on_host

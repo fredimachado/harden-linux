@@ -184,7 +184,7 @@ harden-linux/
 | `crowdsec` | 2 | CrowdSec from its apt repository (no `curl \| bash`), with the firewall bouncer and the SSH collection, reading sshd from journald; a `cscli` allowlist for the tailnet ranges; optional Telegram and Discord alerts | On by default |
 | `auditd` | 2 | Audit rules for identity files, privilege escalation, SSH configuration and login records | On by default |
 | `docker_lockdown` | 2 | `DOCKER-USER` rules that drop new connections from the public interface to container-published ports. Valid before Docker is installed | On by default |
-| `verify` | 3 | On-host checks (a pending reboot is reported as a warning, not a failure) plus the outside-in checks from your machine; also the break-glass check, which stage 2 runs before it locks anything | Always |
+| `verify` | 3 | The daily check (a timer that posts failing checks and a pending reboot to the alert channels that are on), on-host checks (a pending reboot is reported as a warning, not a failure) plus the outside-in checks from your machine; also the break-glass check, which stage 2 runs before it locks anything | Always |
 
 Every file, marker and comment the roles write on the server carries one prefix, set by `managed_prefix` (default `harden-linux`). The prefix must not change after the first run: the playbook does not adopt files written under another name, so a different prefix writes a second set beside the first.
 

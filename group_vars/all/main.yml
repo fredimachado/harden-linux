@@ -74,7 +74,8 @@ os_baseline_require_apparmor: true
 # false where the clock belongs to the hypervisor or the container host.
 os_baseline_require_time_sync: true
 # A quoted "HH:MM" (the server's timezone) = unattended-upgrades reboots the server at that time when an
-# installed update needs it. Empty = nothing reboots the server; verify says when a reboot is pending.
+# installed update needs it. Empty = nothing reboots the server; verify and the daily check say when a
+# reboot is pending.
 os_baseline_auto_reboot_time: ""
 # The server's timezone, e.g. "UTC" or "Europe/Lisbon". Empty = leave the one the image came with.
 os_baseline_timezone: ""
@@ -94,6 +95,11 @@ tailnet_cidrs: ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
 #   crowdsec_discord_webhook_url                              for Discord
 crowdsec_telegram_enabled: false
 crowdsec_discord_enabled: false
+# The channels that are on. CrowdSec posts its decisions to them, and the daily check (the verify role)
+# posts the checks that fail and a pending reboot. They are CrowdSec's channels: without it there are none.
+alert_channels: >-
+  {{ ((['telegram'] if crowdsec_telegram_enabled | bool else []) + (['discord'] if crowdsec_discord_enabled | bool else []))
+     if crowdsec_enabled | bool else [] }}
 
 # Shared by a hardening role and by verify (and the rollback), so each is decided in one place.
 # The kernel keys os_baseline writes to sysctl and verify reads back.

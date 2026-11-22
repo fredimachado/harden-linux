@@ -1,4 +1,7 @@
 ---
 verify_script: "/usr/local/sbin/{{ managed_prefix }}-verify"
+# The daily check: a timer that runs the script above and posts what fails to the alert channels.
+verify_alert_unit: "{{ managed_prefix }}-verify-alert"
+verify_alert_script: "/usr/local/sbin/{{ verify_alert_unit }}"
 # How long (seconds) the outside-in check waits for the public SSH port to refuse a connection.
 verify_public_port_wait: 5

@@ -273,8 +273,8 @@ The `os_baseline` role always runs. It installs unattended-upgrades and ufw, ena
 | `disable_ipv6_enabled` | `true` | Turns IPv6 off in sysctl and in ufw. Refuses if the tailnet address is not IPv4. |
 | `fail2ban_enabled` | `true` | Bans repeated SSH failures for an hour, through ufw. The tailnet is never banned. |
 | `crowdsec_enabled` | `true` | CrowdSec with the iptables firewall bouncer, the sshd collection, and an allowlist that covers the tailnet. |
-| `crowdsec_telegram_enabled` | `false` | Telegram alerts. Needs `crowdsec_telegram_bot_token` and `crowdsec_telegram_chat_id` in `secrets.yml`. |
-| `crowdsec_discord_enabled` | `false` | Discord alerts. Needs `crowdsec_discord_webhook_url` in `secrets.yml`. |
+| `crowdsec_telegram_enabled` | `false` | Telegram alerts: CrowdSec's bans and [the daily check](#the-daily-check). Needs `crowdsec_telegram_bot_token` and `crowdsec_telegram_chat_id` in `secrets.yml`. |
+| `crowdsec_discord_enabled` | `false` | Discord alerts: CrowdSec's bans and [the daily check](#the-daily-check). Needs `crowdsec_discord_webhook_url` in `secrets.yml`. |
 | `auditd_enabled` | `true` | Audit rules for identity files, sudo, SSH configuration and login records. |
 | `docker_lockdown_enabled` | `true` | `DOCKER-USER` rules that drop new connections arriving on the public interface. |
 | `tailnet_cidrs` | `["100.64.0.0/10", "fd7a:115c:a1e0::/48"]` | Address ranges that fail2ban and CrowdSec never ban. The firewall does not use these ranges; it trusts the `tailscale0` interface. |
@@ -283,7 +283,7 @@ With `docker_lockdown_enabled` (on by default), new connections from the public 
 
 ## Secrets
 
-The CrowdSec alert channels need values that should not sit in the inventory. They go in `secrets.yml` at the repository root, which is git-ignored.
+The CrowdSec alert channels, which the daily check also posts to, need values that should not sit in the inventory. They go in `secrets.yml` at the repository root, which is git-ignored.
 
 ```bash
 cp secrets.yml.example secrets.yml
@@ -342,12 +342,23 @@ It prints an OK or FAIL line for each check, and exits non-zero if any check fai
 | Path on the server | What it is |
 | --- | --- |
 | `/usr/local/sbin/harden-linux-verify` | The on-host checks. Run with `sudo`. |
+| `/usr/local/sbin/harden-linux-verify-alert` | The script of [the daily check](#the-daily-check). There only while an alert channel is on. |
 | `/var/lib/harden-linux/lockdown-confirmed` | Timestamp, written once when stage 3 confirms the lockdown. |
 | `/var/lib/harden-linux/rolled-back` | Timestamp of the last automatic rollback. Removed when a run confirms. |
 | `/var/lib/harden-linux/rollback-snapshot/` | The confirmed SSH drop-in and firewall, saved while a run on a confirmed server is unconfirmed. Used by that run's rollback, removed when it confirms or rolls back. |
 | `/var/lib/harden-linux/tailnet-ipv4` | The server's tailnet address. |
 | `/var/lib/harden-linux/public-ports` | The ports the firewall allowed on the last run. |
 | `/etc/ssh/sshd_config.d/00-harden-linux-hardening.conf` | The SSH hardening drop-in. |
+
+### The daily check
+
+A run tells you what it found. Between runs, nothing does, unless an alert channel is on (`crowdsec_telegram_enabled` or `crowdsec_discord_enabled`, which need `crowdsec_enabled`). Then the server checks itself once a day.
+
+A systemd timer, `harden-linux-verify-alert.timer`, runs the checks at midnight, in the server's timezone. When a check fails or a reboot is pending, it posts those `FAIL` and `WARN` lines to the channels that are on. When every check passes it posts nothing. It posts again the next day for as long as the cause is there.
+
+- To run it now: `sudo systemctl start harden-linux-verify-alert.service`. A post that the channel refuses makes the unit fail, and `journalctl -u harden-linux-verify-alert` says why.
+- The script is readable by root only. It holds the channel's token or webhook URL, as CrowdSec's notification files do.
+- With no channel on, a run removes the timer and the script.
 
 ### If you are locked out
 
@@ -396,6 +407,7 @@ These have not been tested. Treat them as open until they are.
 - The launcher run from Linux or WSL with a real checkout. The state-directory ownership fix has only been exercised on a Docker volume.
 - Interactive prompts on a real terminal, including the guided setup, the login question and the vault password prompt. The harness drives them on a pseudo-terminal. The offer to create an SSH key has been exercised for `harden.sh` only, not for `harden.ps1`.
 - `auditd`, the AppArmor check and the time-sync wait on a real kernel. The harness cannot run auditd, and it has no AppArmor.
+- A message of the daily check arriving on Telegram or Discord. The harness checks the request the script builds, with the network call replaced. It does not check that either service accepts it.
 - A reboot of a real server, by hand or by `os_baseline_auto_reboot_time`. The harness restarts the server's container, which starts systemd and every unit again but boots no kernel.
 - `docker_lockdown` against real Docker forwarding traffic. The rules are checked; the traffic is not.
 - A full Ansible run through Docker Desktop, when the container reaches the tailnet through the host's Tailscale client. The container's MTU (1500) is larger than the tailnet's (1280), which can stall large transfers.

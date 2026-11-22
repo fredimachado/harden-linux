@@ -1,0 +1,71 @@
+---
+# The daily check: a timer runs the verification script once a day and posts its FAIL and WARN lines to
+# the alert channels (alert_channels: CrowdSec's Telegram and Discord). With no channel there is nobody
+# to tell, and the timer is removed.
+- name: Install the daily check
+  when: alert_channels | length > 0
+  block:
+    - name: Install the alert script
+      ansible.builtin.template:
+        src: alert.py.j2
+        dest: "{{ verify_alert_script }}"
+        owner: root
+        group: root
+        mode: "0700"
+      no_log: true
+
+    - name: Install the service of the daily check
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ verify_alert_unit }}.service"
+        content: |
+          # Managed by {{ managed_prefix }}.
+          [Unit]
+          Description={{ managed_prefix }}: run the checks and report what fails
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          ExecStart={{ verify_alert_script }}
+        owner: root
+        group: root
+        mode: "0644"
+      register: verify_alert_service
+
+    - name: Install the timer of the daily check
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ verify_alert_unit }}.timer"
+        content: |
+          # Managed by {{ managed_prefix }}.
+          [Unit]
+          Description={{ managed_prefix }}: run the checks once a day
+
+          [Timer]
+          OnCalendar=daily
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+        owner: root
+        group: root
+        mode: "0644"
+      register: verify_alert_timer
+
+    - name: Start the timer of the daily check
+      ansible.builtin.systemd:
+        name: "{{ verify_alert_unit }}.timer"
+        enabled: true
+        state: started
+        daemon_reload: "{{ verify_alert_service is changed or verify_alert_timer is changed }}"
+
+- name: Remove the daily check when no alert channel is on
+  ansible.builtin.shell: |
+    set -eu
+    [ -e /etc/systemd/system/{{ verify_alert_unit }}.timer ] || [ -e {{ verify_alert_script }} ] || exit 0
+    systemctl disable --now {{ verify_alert_unit }}.timer 2>/dev/null || true
+    rm -f {{ verify_alert_script }} /etc/systemd/system/{{ verify_alert_unit }}.service /etc/systemd/system/{{ verify_alert_unit }}.timer
+    systemctl daemon-reload
+    echo removed
+  register: verify_alert_removed
+  changed_when: "'removed' in verify_alert_removed.stdout"
+  when: alert_channels | length == 0

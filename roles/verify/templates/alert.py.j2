@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+# Managed by {{ managed_prefix }}. Run once a day by {{ verify_alert_unit }}.timer: runs the checks and posts
+# their FAIL and WARN lines to the alert channels. With no such line it sends nothing.
+import json
+import subprocess
+import sys
+import urllib.request
+
+checks = subprocess.run([{{ verify_script | to_json }}], capture_output=True, text=True)
+lines = [line for line in checks.stdout.splitlines() if line.startswith(("FAIL", "WARN"))]
+if checks.returncode != 0 and not lines:
+    lines = ["FAIL  the checks did not run: " + (checks.stderr.strip() or "exit status %d" % checks.returncode)]
+if not lines:
+    sys.exit(0)
+# Cut to fit: Discord takes at most 2000 characters, Telegram 4096.
+text = ({{ (inventory_hostname ~ ': ' ~ managed_prefix ~ ' checks') | to_json }} + "\n" + "\n".join(lines))[:1900]
+channels = {
+{% if 'telegram' in alert_channels %}
+    "telegram": (
+        {{ ('https://api.telegram.org/bot' ~ crowdsec_telegram_bot_token ~ '/sendMessage') | to_json }},
+        {"chat_id": {{ crowdsec_telegram_chat_id | string | to_json }}, "text": text},
+    ),
+{% endif %}
+{% if 'discord' in alert_channels %}
+    "discord": ({{ crowdsec_discord_webhook_url | to_json }}, {"content": text}),
+{% endif %}
+}
+failed = False
+for name, (url, body) in channels.items():
+    # Discord refuses Python's default user agent.
+    headers = {"Content-Type": "application/json", "User-Agent": {{ managed_prefix | to_json }}}
+    try:
+        urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), headers), timeout=20).close()
+    except OSError as error:  # its text never holds the URL, which carries the secret
+        print(f"{name}: {error}", file=sys.stderr)
+        failed = True
+sys.exit(1 if failed else 0)
