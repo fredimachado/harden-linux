@@ -69,6 +69,7 @@ check_distribution() { # <base image>
   grep -qF 'Permission denied' <<<"$pw_out" || fail "$base: password login as deploy was not refused: $pw_out"
   on_target -e "$STATE/lockdown-confirmed" || fail "$base: no lockdown-confirmed marker"
   [ "$(timer_state)" != active ] || fail "$base: the rollback timer is still active"
+  has_ok "Tailscale leaves the firewall to ufw"
   has_ok "unattended-upgrades is enabled"
   has_ok "sysctl net.ipv4.tcp_syncookies is 1"
   has_ok "journald limits are in place"
@@ -84,10 +85,20 @@ check_distribution() { # <base image>
   has_ok "the CrowdSec allowlist covers the tailnet"
   has_ok "DOCKER-USER accepts the tailnet interface"
   has_ok "DOCKER-USER drops new connections from the public interface"
-  # The security-only policy is written per distribution: what unattended-upgrades reads from it
-  # must be the security archive, whichever syntax the distribution wants.
+  # The policy is written per distribution: what unattended-upgrades reads from it must be the security
+  # archive, whichever syntax the distribution wants, and the two vendor repositories of the default.
   allowed="$(e2e_target unattended-upgrade --dry-run -d 2>&1 | grep -F 'Allowed origins are' || true)"
   grep -qF -- '-security' <<<"$allowed" || fail "$base: unattended-upgrades does not allow the security archive: '$allowed'"
+  grep -qF 'origin=Tailscale, origin=packagecloud.io/crowdsec/crowdsec' <<<"$allowed" ||
+    fail "$base: unattended-upgrades does not allow Tailscale's and CrowdSec's repositories: '$allowed'"
+  # Those two names are the origins apt reads from the repositories the playbook added on this distribution.
+  sources="$(e2e_target apt-cache policy)"
+  grep -qE 'release (.*,)?o=Tailscale,' <<<"$sources" &&
+    grep -qE 'release (.*,)?o=packagecloud\.io/crowdsec/crowdsec,' <<<"$sources" ||
+    fail "$base: apt does not call the two repositories what the default origins say: $(grep -F 'release ' <<<"$sources" | sort -u)"
+  # And the kernel agrees with verify: no chain of Tailscale's, in either address family.
+  ts_rules="$(e2e_target sh -c "{ iptables -S; ip6tables -S; } | grep -E -- '(^-N|-j) ts-' || true")"
+  [ -z "$ts_rules" ] || fail "$base: Tailscale's own rules are in the firewall: $ts_rules"
 
   # 2. second run
   harden target

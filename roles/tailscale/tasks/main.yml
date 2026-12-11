@@ -39,6 +39,9 @@
       no_log: true
 
     # The key is read from the staged file: it never appears in an argument list or in task output.
+    # --netfilter-mode=off: by default Tailscale puts its own chains ahead of ufw's, and they accept
+    # everything on tailscale0 and 41641/udp from anywhere. ufw is the only firewall here (the ufw role
+    # sets the same on a node that joined before this flag was here).
     - name: Run tailscale up
       ansible.builtin.command:
         argv: >-
@@ -46,7 +49,8 @@
               '--auth-key=file:/run/' ~ managed_prefix ~ '-tailscale-authkey',
               '--hostname=' ~ inventory_hostname,
               '--accept-dns=' ~ (tailscale_accept_dns | bool | lower),
-              '--accept-routes=false']
+              '--accept-routes=false',
+              '--netfilter-mode=off']
              + (['--login-server=' ~ tailscale_login_server] if (tailscale_login_server | length) > 0 else []) }}
       changed_when: true
   always:

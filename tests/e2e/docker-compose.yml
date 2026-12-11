@@ -47,6 +47,10 @@ services:
     entrypoint: ["tailscaled", "--state=/var/lib/tailscale/tailscaled.state", "--socket=/var/run/tailscale/tailscaled.sock"]
     environment:
       TS_USERSPACE: "false"
+      # headscale serves its relay (DERP) over plain HTTP here, and Tailscale dials relays with TLS
+      # unless told otherwise. The relay matters: a locked-down server has nothing open for Tailscale,
+      # so after a restart the first packets reach it through the relay (see target/Dockerfile).
+      TS_DEBUG_USE_DERP_HTTP: "true"
     cap_add: [NET_ADMIN, NET_RAW]
     devices:
       - /dev/net/tun:/dev/net/tun

@@ -29,6 +29,9 @@ wait_for_rollback() {
   done
   fail "the rollback did not run within $1 seconds"
 }
+# What Tailscale keeps in the kernel's firewall when it is left at its default: its chains and the jumps
+# into them. Empty when ufw is the only firewall.
+tailscale_rules() { e2e_target sh -c "{ iptables -S; ip6tables -S; } | grep -E -- '(^-N|-j) ts-' || true"; }
 # The ufw rules as the user sees them, and the files they live in: what a rollback must give back.
 ufw_rules() { e2e_target sh -c 'ufw status 2>/dev/null' || true; }
 ufw_files() { e2e_target sh -c 'cd / && sha256sum etc/ufw/user.rules etc/ufw/user6.rules etc/ufw/after.rules etc/default/ufw'; }
@@ -107,7 +110,9 @@ on_target -e "$STATE/lockdown-confirmed" || fail "no lockdown-confirmed marker"
 assert_public_port_open 443
 assert_public_port_closed 8080
 [ "$(e2e_target sha256sum "$CLOUD_INIT")" = "$cloud_init_before" ] || fail "cloud-init's sshd drop-in was modified"
-pass "fresh server: public 22 closed, tailnet ssh as deploy only, 443 open and 8080 not, confirmed, timer gone"
+grep -qF 'OK    Tailscale leaves the firewall to ufw' <<<"$out" || { echo "$out"; fail "verify did not look for Tailscale's own firewall rules"; }
+[ -z "$(tailscale_rules)" ] || fail "Tailscale's own rules are in the firewall: $(tailscale_rules)"
+pass "fresh server: public 22 closed, tailnet ssh as deploy only, 443 open and 8080 not, ufw the only firewall, confirmed, timer gone"
 
 # 2. a second run changes nothing
 harden target
@@ -120,6 +125,31 @@ on_target ! -e "$SNAP" || fail "a rollback snapshot is left behind after a confi
 on_target ! -e "$STATE/rolled-back" || fail "a rolled-back marker appeared"
 assert_locked
 pass "second run: later run, changed=0, timer cancelled, no snapshot left behind"
+
+# 2b. a server hardened before the playbook switched Tailscale's own firewall rules off. They are
+# Tailscale's default: a chain ahead of ufw's that accepts the tailnet interface and 41641/udp from any
+# address. verify reads the kernel and fails, and the next run removes them.
+e2e_target tailscale set --netfilter-mode=on
+for _ in $(seq 1 20); do
+  [ -z "$(tailscale_rules)" ] || break
+  sleep 0.5
+done
+kernel="$(e2e_target iptables -S)"
+[ "$(grep -m1 '^-A INPUT' <<<"$kernel")" = "-A INPUT -j ts-input" ] ||
+  { echo "$kernel"; fail "the simulated state is not real: Tailscale's chain is not the first rule of INPUT"; }
+grep -qx -- '-A ts-input -p udp -m udp --dport 41641 -j ACCEPT' <<<"$kernel" ||
+  { echo "$kernel"; fail "the simulated state is not real: ts-input does not accept 41641/udp from any address"; }
+! grep -qF 41641 <<<"$(ufw_rules)" || fail "ufw itself allows 41641: the test would prove nothing"
+verify_out="$(e2e_target /usr/local/sbin/harden-linux-verify 2>&1)" && fail "verify passes with Tailscale's own rules ahead of ufw's"
+grep -qx 'FAIL  Tailscale leaves the firewall to ufw' <<<"$verify_out" || fail "verify does not name Tailscale's rules: $verify_out"
+[ "$(grep -c '^FAIL' <<<"$verify_out")" = 1 ] || fail "verify fails more than the one check: $verify_out"
+harden target
+succeeded "run on a server with Tailscale's own firewall rules"
+grep -qF 'changed=1' <<<"$out" || { echo "$out"; fail "expected exactly one change (switching Tailscale's rules off)"; }
+grep -qF 'OK    Tailscale leaves the firewall to ufw' <<<"$out" || { echo "$out"; fail "verify does not pass the check after the run"; }
+[ -z "$(tailscale_rules)" ] || fail "Tailscale's own rules are still in the firewall: $(tailscale_rules)"
+assert_locked
+pass "Tailscale's own firewall rules (first in INPUT, 41641/udp open to all): verify fails on them, one run removes them, tailnet ssh works"
 
 # 3. dropping a public port closes it
 e2e_write_inventory 'public_ports=[]'

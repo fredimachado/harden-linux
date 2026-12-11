@@ -74,3 +74,11 @@ RUN set -eu; . /etc/os-release; echo "apt seed refresh: $SEED_REFRESH" \
 
 FROM base
 COPY --from=apt-seed /var/cache/apt/archives/*.deb /var/cache/apt/archives/
+
+# The harness's headscale serves its relay (DERP) over plain HTTP, and tailscaled dials relays with
+# TLS. A real server reaches Tailscale's relays over TLS and needs none of this. Without a relay, a
+# server whose firewall has nothing open for Tailscale cannot be reached again after a restart.
+# In this stage, so the downloads of apt-seed stay cached.
+RUN install -d /etc/systemd/system/tailscaled.service.d \
+    && printf '[Service]\nEnvironment=TS_DEBUG_USE_DERP_HTTP=true\n' \
+         > /etc/systemd/system/tailscaled.service.d/e2e-relay.conf

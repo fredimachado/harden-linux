@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The settings that do nothing unless they are set in the inventory. Complete runs through the real
-# launcher, with the optional hardening roles off (see e2e_write_inventory).
+# The settings of the inventory that scenario 30 leaves at their defaults. Complete runs through the
+# real launcher, with the optional hardening roles off (see e2e_write_inventory).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
@@ -24,18 +24,21 @@ admin_key="$(e2e_keypair admin)"
 e2e_reset_target
 
 # 1. values that cannot be right are refused on the control machine, before the server is contacted
-for bad in "os_baseline_timezone=Lisbon time" "os_baseline_auto_reboot_time=25:00"   'public_ports=["443/tcp from 10.0.0.5/24"]' 'public_ports=["443/tcp from 10.0.0.256"]' 'public_ports=["443/tcp from 2001:db8::/32"]'; do
+for bad in "os_baseline_timezone=Lisbon time" "os_baseline_auto_reboot_time=25:00" 'os_baseline_auto_update_origins=["Tailscale"]' \
+  'os_baseline_auto_update_origins=["origin=X\"; Evil \"1"]' crowdsec_telegram_enabled=true \
+  'public_ports=["443/tcp from 10.0.0.5/24"]' 'public_ports=["443/tcp from 10.0.0.256"]' 'public_ports=["443/tcp from 2001:db8::/32"]'; do
   e2e_write_inventory "$bad"
   first_run
   refused "$bad" "${bad%%=*}"
   assert_public_ssh_password_works
   e2e_target getent passwd deploy >/dev/null && fail "$bad: the admin user exists, the server was touched"
 done
-pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, sources that are not an IPv4 address or network"
+pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, update origins that are not patterns, an alert channel without CrowdSec (crowdsec_enabled is false here), sources that are not an IPv4 address or network"
 
 # 2. everything set
 # Three ports: one open to the control machine's public address, one to another address, one to everyone.
-SET=(os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_time=04:30)
+# 03:15 and the Docker origin are not the defaults (04:30; Tailscale and CrowdSec).
+SET=(os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_time=03:15 'os_baseline_auto_update_origins=["origin=Tailscale", "origin=Docker"]')
 e2e_write_inventory "${SET[@]}" "public_ports=[\"443/tcp from $CLIENT_PUBLIC_IP\", \"8081/tcp from $ELSEWHERE/32\", \"8082/tcp\"]"
 for port in 443 8081 8082; do e2e_target_listen "$port"; done
 first_run
@@ -44,7 +47,12 @@ no_fail
 has_ok "the timezone is Europe/Lisbon"
 [ "$(e2e_target readlink /etc/localtime)" = /usr/share/zoneinfo/Europe/Lisbon ] ||
   fail "/etc/localtime is $(e2e_target readlink /etc/localtime)"
-has_ok "unattended-upgrades reboots at 04:30 when an update needs it"
+has_ok "unattended-upgrades reboots at 03:15 when an update needs it"
+# What unattended-upgrades itself reads from the policy: the security archive and the two origins set above.
+allowed="$(e2e_target sh -c "unattended-upgrade --dry-run -d 2>&1 | grep -F 'Allowed origins are'" || true)"
+grep -qF -- '-security' <<<"$allowed" && grep -qF 'origin=Tailscale, origin=Docker' <<<"$allowed" ||
+  fail "unattended-upgrades does not read the security archive and the origins that were set: '$allowed'"
+! grep -qF 'crowdsec' <<<"$allowed" || fail "unattended-upgrades reads an origin that was taken off the list: '$allowed'"
 ! grep -qF 'WARN' <<<"$out" || { echo "$out"; fail "a warning on a server with no reboot pending"; }
 assert_public_ssh_closed
 assert_tailnet_ssh_works deploy "$admin_key"
@@ -52,7 +60,7 @@ has_ok "the publicly allowed ports are exactly [443/tcp from $CLIENT_PUBLIC_IP 8
 assert_public_port_open 443
 assert_public_port_closed 8081
 assert_public_port_open 8082
-pass "settings set: the timezone is Europe/Lisbon, unattended-upgrades reboots at 04:30, no warning; 443 open to its source, 8081 closed to another, 8082 open"
+pass "settings set: the timezone is Europe/Lisbon, unattended-upgrades reboots at 03:15 and installs from the origins set, no warning; 443 open to its source, 8081 closed to another, 8082 open"
 
 # 3. a second run changes nothing; a pending reboot is reported and fails nothing
 e2e_target sh -c 'touch /var/run/reboot-required && printf "linux-image-e2e
@@ -63,16 +71,23 @@ harden target
 succeeded "second run"
 no_fail
 grep -qF 'changed=0' <<<"$out" || { echo "$out"; fail "second run changed something"; }
-grep -qF 'WARN  a reboot is pending (libc6 linux-image-e2e); unattended-upgrades reboots at 04:30' <<<"$out" ||
+grep -qF 'WARN  a reboot is pending (libc6 linux-image-e2e); unattended-upgrades reboots at 03:15' <<<"$out" ||
   { echo "$out"; fail "the pending reboot is not reported"; }
-e2e_target rm -f /var/run/reboot-required /var/run/reboot-required.pkgs
 pass "second run: changed=0, the pending reboot is reported as a warning"
 
-# 4. the sources change: the rules of the old ones go
-e2e_write_inventory "${SET[@]}" "public_ports=[\"443/tcp from $ELSEWHERE\"]"
+# 4. the sources change: the rules of the old ones go. The same run switches the automatic reboot and
+# the extra update origins off (empty values), with the reboot of case 3 still pending.
+e2e_write_inventory os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_time= 'os_baseline_auto_update_origins=[]' "public_ports=[\"443/tcp from $ELSEWHERE\"]"
 harden target
 succeeded "sources changed"
 no_fail
+! grep -qF 'unattended-upgrades reboots at' <<<"$out" || { echo "$out"; fail "verify still checks a reboot time with none set"; }
+grep -qF 'WARN  a reboot is pending (libc6 linux-image-e2e); nothing reboots the server by itself' <<<"$out" ||
+  { echo "$out"; fail "the pending reboot is not reported as one nothing will do"; }
+e2e_target rm -f /var/run/reboot-required /var/run/reboot-required.pkgs
+uu_conf="$(e2e_target apt-config dump)"
+grep -qx 'Unattended-Upgrade::Automatic-Reboot "false";' <<<"$uu_conf" || fail "the automatic reboot is not switched off"
+! grep -q '^Unattended-Upgrade::Origins-Pattern:: ' <<<"$uu_conf" || fail "an update origin is left with an empty list: $(grep Origins-Pattern <<<"$uu_conf")"
 rules="$(e2e_target ufw status)"
 ! grep -qF "$CLIENT_PUBLIC_IP" <<<"$rules" || { echo "$rules"; fail "the rule of the removed source is still there"; }
 ! grep -qE '808[12]' <<<"$rules" || { echo "$rules"; fail "the rule of a removed port is still there"; }
@@ -80,7 +95,7 @@ assert_public_port_closed 443
 assert_public_port_closed 8082
 assert_public_ssh_closed
 assert_tailnet_ssh_works deploy "$admin_key"
-pass "sources changed: 443 is closed to the old source, the removed ports are closed"
+pass "sources changed: 443 is closed to the old source, the removed ports are closed; no automatic reboot and no extra update origin with empty values"
 
 # 5. admin_passwordless_sudo: false. sudo asks deploy for its password, the console password: a first
 # run uses the one it was given, a later run needs HARDEN_SUDO_PASSWORD (no terminal here).

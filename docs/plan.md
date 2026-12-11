@@ -113,11 +113,11 @@ From your machine, wait for port 22 on the tailnet address, then open a new SSH 
 Everything here runs through the connection that will be the only way in afterwards, so the whole stage is also a soak test of that path.
 
 1. Preconditions, checked before anything changes: the distribution is supported, the node key does not expire (the check from stage 1, since later runs skip stage 1), and the break-glass account has a console password.
-2. OS baseline: package upgrade, unattended security upgrades, sysctl, journald, time sync, AppArmor checks. This runs before the timer is armed: a package upgrade can outlast the timer's window and locks nothing. The upgrade runs detached and is polled, so it survives `tailscaled` restarting.
+2. OS baseline: package upgrade, unattended upgrades (the security archive and the vendor repositories the playbook adds), sysctl, journald, time sync, AppArmor checks. This runs before the timer is armed: a package upgrade can outlast the timer's window and locks nothing. The upgrade runs detached and is polled, so it survives `tailscaled` restarting.
 3. **Arm a rollback timer.** `systemd-run --on-active=15m` schedules a script. Every run that reaches this point arms it, first run or later. On a server that has never completed a confirmed lockdown, the script disables UFW, stops the CrowdSec firewall bouncer, removes the SSH hardening drop-in and restarts sshd: the public door reopens. On a confirmed server the run first saves a snapshot of the lockdown (the sshd drop-in, `/etc/ufw`, `/etc/default/ufw` and the record of public ports), and the script restores it: the public door stays closed and the server stays confirmed.
 4. SSH hardening: no root login, keys only, `AllowUsers` set to the admin. Validated with `sshd -t`, then a **fresh** connection is opened to prove new logins work. A session that survives the restart proves nothing.
-5. UFW: allow in on `tailscale0`, default deny incoming, allow only `public_ports`. A fresh connection is opened again.
-6. IPv6 off (toggle), fail2ban, CrowdSec, auditd (toggles, all on by default).
+5. UFW: allow in on `tailscale0`, default deny incoming, allow only `public_ports`. Tailscale's own firewall rules are switched off (`tailscale set --netfilter-mode=off`). A fresh connection is opened again.
+6. IPv6 off and auditd (toggles, on by default); fail2ban and CrowdSec (toggles, off by default: they read only sshd's log, and public SSH is closed).
 7. Docker firewall rules (`DOCKER-USER`), so containers that publish ports later are not reachable from the public interface.
 
 ### Stage 3: verify and confirm
@@ -173,15 +173,15 @@ harden-linux/
 | --- | --- | --- | --- |
 | `preflight` | Validate, 1 and 2 | Validates the inventory values on your machine, checks the distribution (again in stage 2), installs Python if missing | Always |
 | `admin_user` | 1 | Admin user, authorized key, sudoers entry, console password when one is given. Does not touch `sshd` | Always |
-| `tailscale` | 1 and 2 | Installs Tailscale, joins the tailnet with an auth key, records the address, checks key expiry (at the end of stage 1 and again at the start of stage 2) | Always |
+| `tailscale` | 1 and 2 | Installs Tailscale, joins the tailnet with an auth key and with Tailscale's own firewall rules off, records the address, checks key expiry (at the end of stage 1 and again at the start of stage 2) | Always |
 | `tailnet_gate` | Gate | Proves a new SSH login over the tailnet as the admin user | Always |
 | `rollback_timer` | 2 and 3 | Arms the timed rollback before every lockdown, snapshotting a confirmed server first; cancels it after verification | Always |
-| `os_baseline` | 2 | Package upgrade (before the timer is armed, detached and polled), security-only unattended upgrades (with a reboot time when one is set), sysctl hardening, journald limits, an optional timezone, time sync, AppArmor checks | Always |
+| `os_baseline` | 2 | Package upgrade (before the timer is armed, detached and polled), unattended upgrades for the security archive and for `os_baseline_auto_update_origins` (Tailscale and CrowdSec by default), with a reboot at `os_baseline_auto_reboot_time` when an update needs one, sysctl hardening, journald limits, an optional timezone, time sync, AppArmor checks | Always |
 | `ssh_hardening` | 2 | Key-only login, no root, `AllowUsers`, connection limits, in a drop-in named `00-<prefix>-hardening.conf` so it wins over cloud-init's `50-cloud-init.conf`. sshd is restarted through a script that compares the effective configuration with the one the daemon was started with. `AllowTcpForwarding` is a variable, since `no` breaks port forwarding and remote editors | Always |
-| `ufw` | 2 | Allow in on `tailscale0`, default deny, allow `public_ports` only (an entry can name the one source it is open to), plus `41641/udp` for direct Tailscale connections when `tailscale_direct_connections` is on. Rules that are no longer declared are removed, using a record of the public ports kept on the server | Always |
+| `ufw` | 2 | Allow in on `tailscale0`, default deny, allow `public_ports` only (an entry can name the one source it is open to), plus `41641/udp` for direct Tailscale connections when `tailscale_direct_connections` is on. Rules that are no longer declared are removed, using a record of the public ports kept on the server. Switches Tailscale's own firewall rules off on a node that still has them | Always |
 | `disable_ipv6` | 2 | Turns IPv6 off in sysctl and UFW | On by default |
-| `fail2ban` | 2 | `sshd` jail with UFW as the ban action; never bans the tailnet (`tailnet_cidrs`) | On by default |
-| `crowdsec` | 2 | CrowdSec from its apt repository (no `curl \| bash`), with the firewall bouncer and the SSH collection, reading sshd from journald; a `cscli` allowlist for the tailnet ranges; optional Telegram and Discord alerts | On by default |
+| `fail2ban` | 2 | `sshd` jail with UFW as the ban action; never bans the tailnet (`tailnet_cidrs`) | Off by default |
+| `crowdsec` | 2 | CrowdSec from its apt repository (no `curl \| bash`), with the firewall bouncer and the SSH collection, reading sshd from journald; a `cscli` allowlist for the tailnet ranges; optional Telegram and Discord alerts | Off by default |
 | `auditd` | 2 | Audit rules for identity files, privilege escalation, SSH configuration and login records | On by default |
 | `docker_lockdown` | 2 | `DOCKER-USER` rules that drop new connections from the public interface to container-published ports. Valid before Docker is installed | On by default |
 | `verify` | 3 | The daily check (a timer that posts failing checks and a pending reboot to the alert channels that are on), on-host checks (a pending reboot is reported as a warning, not a failure) plus the outside-in checks from your machine; also the break-glass check, which stage 2 runs before it locks anything | Always |
@@ -191,6 +191,7 @@ Every file, marker and comment the roles write on the server carries one prefix,
 ## Design decisions worth recording
 
 1. **The firewall trusts an interface, not an address range.** The tailnet's addresses come from `100.64.0.0/10`, which is shared carrier-grade NAT space. A rule that allows that range on any interface would also accept it on the public NIC if the provider's network uses it. Rules bind to `tailscale0` instead, in UFW and in the `DOCKER-USER` block. Ban lists (fail2ban, CrowdSec) work on source addresses, so their ignore lists use the ranges in `tailnet_cidrs`.
+   **And ufw is the only firewall.** By default Tailscale adds its own chains (`ts-input`, `ts-forward`) ahead of ufw's. They accept everything on `tailscale0`, and `41641/udp` from any address, so ufw's rules would not be the whole firewall and `ufw status` would not show what is open. The node runs with `--netfilter-mode=off`, and `verify` checks the kernel's rules for those chains, not ufw's report.
 2. **Break-glass has to be real.** If SSH and the tailnet both fail, the provider's console is the way back in, and it needs an account with a password. Creating the admin user does not give it one. The first run sets one from a password prompted at run time (or `HARDEN_ADMIN_PASSWORD`), and only its hash reaches Ansible; `break_glass_user: root` relies on the provider's root console login instead. Either way the account is checked in stage 2 before anything is locked, and again in `verify`.
 3. **Collections are pinned and complete.** The image carries `ansible-core` only, so every collection in use is listed in `requirements.yml`, including `ansible.posix` for `authorized_key`.
 4. **Roles take their inputs as plain variables.** No role reads a vault variable by name, so secrets can come from a prompt, an environment variable or a vault file.

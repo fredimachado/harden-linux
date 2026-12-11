@@ -61,7 +61,9 @@ lockdown_confirmed_marker: "{{ managed_state_dir }}/lockdown-confirmed"
 # "root" = rely on the provider's root console login instead.
 break_glass_user: "{{ admin_username }}"
 
-# true = also allow 41641/udp from anywhere, so Tailscale can use direct WireGuard paths.
+# true = also allow 41641/udp from anywhere, so a peer can open a direct WireGuard path to the server.
+# false = nothing is open for Tailscale; a direct path still comes up when the server's own outgoing
+# packets open it, and the relays carry the traffic when it does not.
 tailscale_direct_connections: false
 
 # Everything the firewall allows from the public internet (the ufw role applies it, verify checks it):
@@ -79,24 +81,36 @@ os_baseline_upgrade_packages: true
 os_baseline_require_apparmor: true
 # false where the clock belongs to the hypervisor or the container host.
 os_baseline_require_time_sync: true
+# What installs by itself besides the distribution's security updates: one unattended-upgrades origin
+# pattern per entry, matched against the "Origin:" of a repository's Release file. The default is what
+# this playbook installs from its vendor's repository (CrowdSec only with crowdsec_enabled). A pattern
+# whose repository is absent does nothing.
+# Others you may want: "origin=cloudflared", and "origin=Docker" (a Docker update restarts the containers).
+os_baseline_auto_update_origins:
+  - "origin=Tailscale"
+  - "origin=packagecloud.io/crowdsec/crowdsec"
 # A quoted "HH:MM" (the server's timezone) = unattended-upgrades reboots the server at that time when an
 # installed update needs it. Empty = nothing reboots the server; verify and the daily check say when a
 # reboot is pending.
-os_baseline_auto_reboot_time: ""
+os_baseline_auto_reboot_time: "04:30"
 # The server's timezone, e.g. "UTC" or "Europe/Lisbon". Empty = leave the one the image came with.
 os_baseline_timezone: ""
 # Each of these roles is skipped when false; nothing already installed is removed.
 disable_ipv6_enabled: true
-fail2ban_enabled: true
-crowdsec_enabled: true
 auditd_enabled: true
 docker_lockdown_enabled: true
+# fail2ban and CrowdSec read sshd's log and nothing else, and both are told never to ban the tailnet. With
+# public SSH closed there is nothing for them to see, so they are off. Turn them on when "22/tcp" is in
+# public_ports. CrowdSec also carries the Telegram and Discord alerts (below).
+fail2ban_enabled: false
+crowdsec_enabled: false
 
 # Never banned by fail2ban or CrowdSec. Address ranges, because ban lists work on source addresses;
 # the firewall itself trusts the interface tailscale0, never these ranges.
 tailnet_cidrs: ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
 
-# CrowdSec alerts. Each channel needs its secrets (plain variables, from secrets.yml or -e):
+# CrowdSec alerts. A channel needs crowdsec_enabled: true (a channel without it is refused), and its
+# secrets (plain variables, from secrets.yml or -e):
 #   crowdsec_telegram_bot_token, crowdsec_telegram_chat_id    for Telegram
 #   crowdsec_discord_webhook_url                              for Discord
 crowdsec_telegram_enabled: false

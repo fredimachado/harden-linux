@@ -11,7 +11,7 @@ The server has two doors. The public door is SSH on the server's public address,
 1. **Validate.** Checks the inventory values. The server is not contacted.
 2. **Stage 1, public door open.** Creates the admin user (sudo group, passwordless sudo unless you turn it off, your public key), installs Tailscale and joins the tailnet. Refuses a node key that expires. Public SSH, including password login, is still fully open at the end of this stage.
 3. **Gate.** From your machine, opens a new key-only SSH login as the admin over the tailnet. If that fails, the run stops with the public door untouched.
-4. **Stage 2, lockdown over the tailnet.** Re-checks the key expiry and the break-glass password. Then upgrades packages, before the timer is armed, because the upgrade can outlast the rollback window and locks nothing. Then arms a rollback timer (15 minutes by default; later runs on a confirmed server arm it too), hardens SSH (keys only, no root, admin only) and sets the firewall: deny incoming by default, allow everything arriving on `tailscale0`, allow `public_ports`. Optional hardening follows.
+4. **Stage 2, lockdown over the tailnet.** Re-checks the key expiry and the break-glass password. Then upgrades packages, before the timer is armed, because the upgrade can outlast the rollback window and locks nothing. Then arms a rollback timer (15 minutes by default; later runs on a confirmed server arm it too), hardens SSH (keys only, no root, admin only) and sets the firewall: deny incoming by default, allow everything arriving on `tailscale0`, allow `public_ports`. Tailscale's own firewall rules are off, so ufw alone decides what gets in. Optional hardening follows.
 5. **Stage 3, verify and confirm.** Runs checks on the server, then checks from your machine that public SSH no longer answers and that the tailnet login still works. If everything passes, the rollback timer is cancelled and a `lockdown-confirmed` marker is written. If the run stops before that, the timer rolls the server back: to the stage 1 state on a server that was never confirmed, to the last confirmed lockdown on one that was.
 
 At the end, SSH accepts keys only, over the tailnet. Public traffic reaches only the ports in `public_ports` (and `41641/udp` when `tailscale_direct_connections` is on). The admin account has passwordless sudo (or, with `admin_passwordless_sudo: false`, sudo that asks for its password) and, if you set one, a console password for break-glass.
@@ -172,6 +172,7 @@ The join uses `TS_AUTHKEY` (or the prompt) and nothing else. The key is used onl
 - **Key expiry.** An untagged node's key expires after 180 days by default on Tailscale's service. The playbook refuses a node whose key expires, at the end of stage 1 and again before the lockdown, unless `tailscale_allow_key_expiry: true` is set for the host. The reason: when the node key expires the server drops off the tailnet. With public SSH already closed, the provider's console is then the only way in.
 - **Headscale.** Set `tailscale_login_server` for the host in `inventory/hosts.yml` to your control server's URL. Empty means Tailscale's own service.
 - Join settings (`tailscale_login_server`, `tailscale_accept_dns`) apply when the node joins. A later run does not run `tailscale up` again.
+- **Tailscale's firewall rules are off.** By default Tailscale adds its own chains ahead of ufw's. They accept everything on `tailscale0`, and `41641/udp` from any address, whatever ufw says. The node joins with `--netfilter-mode=off`, and every run sets it again with `tailscale set`, so a server hardened by an earlier version loses those rules on its next run. `verify` reads the kernel's rules to check. If you later run `tailscale up` by hand with other options, repeat `--netfilter-mode=off`; Tailscale refuses the command otherwise and prints the one to use. A subnet router or an exit node needs those rules, so do not make this server one.
 
 ## Launcher reference
 
@@ -231,7 +232,7 @@ Set these in the host entry of `inventory/hosts.yml`. Any variable in `group_var
 | `admin_username` | none, required | The admin account. Lowercase letters, digits, `_` and `-`, not `root`. |
 | `admin_ssh_public_key` | none, required | The full public key line of the admin key. |
 | `public_ports` | `[]` | Ports open to the public internet after the lockdown, for example `["80/tcp", "443/tcp"]`. Empty means nothing is public. An entry can be open to one source only, see [Ports open to some sources only](#ports-open-to-some-sources-only). |
-| `tailscale_direct_connections` | `false` | Also allow `41641/udp` from anywhere, so Tailscale can use direct paths. |
+| `tailscale_direct_connections` | `false` | Also allow `41641/udp` from anywhere, so a peer can open a direct path to the server. With `false` nothing is open for Tailscale. A direct path still forms when the server's own outgoing packets open it, and Tailscale's relays carry the traffic when it does not. |
 | `tailscale_allow_key_expiry` | `false` | Accept a node key that expires. See [Tailscale auth key](#tailscale-auth-key). |
 | `tailscale_login_server` | `""` | Headscale control server URL. Empty means Tailscale's service. |
 | `rollback_timer_delay` | `15m` | How long an unconfirmed lockdown stays in place before the rollback runs (systemd time span). |
@@ -263,23 +264,26 @@ An entry of `public_ports` can end in `from` and a source. The port is then open
 
 ### Optional hardening
 
-The `os_baseline` role always runs. It installs unattended-upgrades and ufw, enables security-only unattended upgrades, applies kernel hardening (SYN cookies, no redirects, reverse-path filtering, martian logging), and keeps persistent journald logs capped at 500 MB. The toggles below control the rest.
+The `os_baseline` role always runs. It installs unattended-upgrades and ufw, enables unattended upgrades for the distribution's security archive and for the sources in `os_baseline_auto_update_origins`, applies kernel hardening (SYN cookies, no redirects, reverse-path filtering, martian logging), and keeps persistent journald logs capped at 500 MB. The toggles below control the rest.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `os_baseline_upgrade_packages` | `true` | Runs a full `apt` dist-upgrade and autoremove on each run, before the rollback timer is armed. |
 | `os_baseline_require_apparmor` | `true` | Fails unless AppArmor is enabled with enforcing profiles. Set `false` on kernels without AppArmor, such as LXC or OpenVZ. |
 | `os_baseline_require_time_sync` | `true` | Waits for the clock to synchronize. Installs systemd-timesyncd unless another time daemon is present. Set `false` where the clock belongs to the host. |
-| `os_baseline_auto_reboot_time` | `""` | A quoted time such as `"04:30"`, in the server's timezone. unattended-upgrades then reboots the server at that time when an installed update needs it. Empty means nothing reboots the server. See [Reboots](#reboots). |
+| `os_baseline_auto_update_origins` | `["origin=Tailscale", "origin=packagecloud.io/crowdsec/crowdsec"]` | Package sources that update by themselves, besides the distribution's security archive. See [Updates and reboots](#updates-and-reboots). |
+| `os_baseline_auto_reboot_time` | `"04:30"` | A quoted time, in the server's timezone. unattended-upgrades reboots the server at that time when an installed update needs it. `""` means nothing reboots the server. See [Updates and reboots](#updates-and-reboots). |
 | `os_baseline_timezone` | `""` | The server's timezone, for example `UTC` or `Europe/Lisbon`. Empty keeps the one the image came with. |
 | `disable_ipv6_enabled` | `true` | Turns IPv6 off in sysctl and in ufw. Refuses if the tailnet address is not IPv4. |
-| `fail2ban_enabled` | `true` | Bans repeated SSH failures for an hour, through ufw. The tailnet is never banned. |
-| `crowdsec_enabled` | `true` | CrowdSec with the iptables firewall bouncer, the sshd collection, and an allowlist that covers the tailnet. |
-| `crowdsec_telegram_enabled` | `false` | Telegram alerts: CrowdSec's bans and [the daily check](#the-daily-check). Needs `crowdsec_telegram_bot_token` and `crowdsec_telegram_chat_id` in `secrets.yml`. |
-| `crowdsec_discord_enabled` | `false` | Discord alerts: CrowdSec's bans and [the daily check](#the-daily-check). Needs `crowdsec_discord_webhook_url` in `secrets.yml`. |
+| `fail2ban_enabled` | `false` | Bans repeated SSH failures for an hour, through ufw. The tailnet is never banned. See the note below. |
+| `crowdsec_enabled` | `false` | CrowdSec with the iptables firewall bouncer, the sshd collection, and an allowlist that covers the tailnet. See the note below. |
+| `crowdsec_telegram_enabled` | `false` | Telegram alerts: CrowdSec's bans and [the daily check](#the-daily-check). Needs `crowdsec_enabled: true`, and `crowdsec_telegram_bot_token` and `crowdsec_telegram_chat_id` in `secrets.yml`. |
+| `crowdsec_discord_enabled` | `false` | Discord alerts: CrowdSec's bans and [the daily check](#the-daily-check). Needs `crowdsec_enabled: true`, and `crowdsec_discord_webhook_url` in `secrets.yml`. |
 | `auditd_enabled` | `true` | Audit rules for identity files, sudo, SSH configuration and login records. |
 | `docker_lockdown_enabled` | `true` | `DOCKER-USER` rules that drop new connections arriving on the public interface. |
 | `tailnet_cidrs` | `["100.64.0.0/10", "fd7a:115c:a1e0::/48"]` | Address ranges that fail2ban and CrowdSec never ban. The firewall does not use these ranges; it trusts the `tailscale0` interface. |
+
+fail2ban and CrowdSec are off by default. Both read sshd's log and nothing else, and both are told never to ban the tailnet. With public SSH closed, the only logins sshd sees come over the tailnet, so neither has anything to act on. Turn them on when you keep `22/tcp` in `public_ports`. CrowdSec is also what the Telegram and Discord alerts come with; a channel switched on without `crowdsec_enabled: true` is refused before the server is contacted.
 
 With `docker_lockdown_enabled` (on by default), new connections from the public interface to ports that containers publish are dropped, even when that port is listed in `public_ports`. `public_ports` opens ports for services that run on the host itself. `verify` checks that the rules exist; they have not been tested against live container traffic (see [Not verified](#not-verified)).
 
@@ -360,7 +364,7 @@ It prints an OK or FAIL line for each check, and exits non-zero if any check fai
 
 ### The daily check
 
-A run tells you what it found. Between runs, nothing does, unless an alert channel is on (`crowdsec_telegram_enabled` or `crowdsec_discord_enabled`, which need `crowdsec_enabled`). Then the server checks itself once a day.
+A run tells you what it found. Between runs, nothing does, unless an alert channel is on: `crowdsec_enabled: true` together with `crowdsec_telegram_enabled` or `crowdsec_discord_enabled`. Then the server checks itself once a day.
 
 A systemd timer, `harden-linux-verify-alert.timer`, runs the checks at midnight, in the server's timezone. When a check fails or a reboot is pending, it posts those `FAIL` and `WARN` lines to the channels that are on. When every check passes it posts nothing. It posts again the next day for as long as the cause is there.
 
@@ -381,15 +385,33 @@ sudo rm /etc/ssh/sshd_config.d/00-harden-linux-hardening.conf
 sudo /usr/local/sbin/harden-linux-restart-sshd
 ```
 
-These commands open the server the same way that rollback does. Every run arms a rollback timer, so nothing else needs resetting. Find the cause, then run the launcher again.
+These commands open the server the same way that rollback does. Every run arms a rollback timer, so nothing else needs resetting. On a server without CrowdSec the second command reports that the unit does not exist, which is harmless. Find the cause, then run the launcher again.
 
-## Reboots
+## Updates and reboots
 
-Security updates install by themselves, and each run upgrades every package. A new kernel or system library is not in use until the server reboots. Nothing reboots the server unless you ask for it.
+unattended-upgrades installs two kinds of update by itself, once a day. Each run of the launcher also upgrades every package.
 
+- The distribution's security updates.
+- New versions from the sources in `os_baseline_auto_update_origins`. The default is the vendor repositories this playbook adds: Tailscale's, and CrowdSec's on a server that has CrowdSec. Without this they would update only when you run the launcher, and `tailscaled` is the one way into the server. A Tailscale update restarts `tailscaled`, which interrupts the tailnet briefly.
+
+Each entry is an unattended-upgrades origin pattern, matched against the `Origin:` field of the repository's `Release` file. An entry whose repository is not on the server does nothing. If you install Docker or cloudflared from their vendors' apt repositories, add them:
+
+```yaml
+      os_baseline_auto_update_origins:
+        - "origin=Tailscale"
+        - "origin=packagecloud.io/crowdsec/crowdsec"
+        - "origin=cloudflared"
+        - "origin=Docker"
+```
+
+A Docker update restarts the Docker daemon and, with it, your containers. A new major version of Docker can also break what talks to it. That is why Docker is not in the default.
+
+A new kernel or system library is not in use until the server reboots. By default unattended-upgrades reboots the server at 04:30, in the server's timezone, on a day when an installed update needs it. Most images run on UTC; `os_baseline_timezone` changes that. For the five minutes before a scheduled reboot the server refuses new SSH logins, because systemd blocks logins ahead of a shutdown. A launcher run started in that window cannot log in.
+
+- To choose another time, set `os_baseline_auto_reboot_time` to a quoted time such as `"03:15"`. Quote the value: YAML reads a bare `12:30` as the number 750.
+- To stop automatic reboots, set `os_baseline_auto_reboot_time: ""`. Then nothing reboots the server, and a kernel fix waits on disk until you reboot.
 - When an installed update waits for a reboot, the checks print `WARN  a reboot is pending` with the packages that asked for it. You see the line at the end of every run and when you run `harden-linux-verify` yourself.
 - To reboot by hand, run `sudo reboot` over the tailnet. Tailscale, the firewall and the hardening services start again at boot.
-- To reboot automatically, set `os_baseline_auto_reboot_time` to a quoted time such as `"04:30"`. unattended-upgrades then reboots the server at that time on a day when an update needs it. Quote the value: YAML reads a bare `12:30` as the number 750.
 
 Do not start a run close to the automatic reboot time. The rollback timer does not survive a reboot.
 
@@ -398,7 +420,8 @@ Do not start a run close to the automatic reboot time. The rollback timer does n
 - Running the launcher again is idempotent: it converges on the same state. The test harness checks that a second run changes nothing.
 - A later run is protected by the rollback timer like the first one. If you change `public_ports` or the SSH drop-in and the run does not confirm, the server returns to the lockdown it had before the run. See [The rollback timer](#the-rollback-timer).
 - Changing `public_ports` and running again reconciles the firewall. Ports that are added are opened, and ports that are no longer listed are closed. The list is kept in `/var/lib/harden-linux/public-ports`.
-- Turning a role off, for example `fail2ban_enabled: false`, skips it on later runs. It does not uninstall or stop it, and `verify` no longer checks it.
+- Turning a role off, for example `auditd_enabled: false`, skips it on later runs. It does not uninstall or stop it, and `verify` no longer checks it.
+- fail2ban and CrowdSec used to be on by default. A server hardened then still runs both, and later runs leave them alone. To keep them, set `fail2ban_enabled: true` and `crowdsec_enabled: true` for the host. To remove them, run `sudo apt purge fail2ban crowdsec crowdsec-firewall-bouncer-iptables` on the server.
 - Join settings such as `tailscale_login_server` take effect only when the node joins. See [Tailscale auth key](#tailscale-auth-key).
 
 ## Testing
@@ -416,8 +439,10 @@ These have not been tested. Treat them as open until they are.
 - Interactive prompts on a real terminal, including the guided setup, the login question and the vault password prompt. The harness drives them on a pseudo-terminal. The offer to create an SSH key has been exercised for `harden.sh` only, not for `harden.ps1`.
 - `auditd`, the AppArmor check and the time-sync wait on a real kernel. The harness cannot run auditd, and it has no AppArmor.
 - A message of the daily check arriving on Telegram or Discord. The harness checks the request the script builds, with the network call replaced. It does not check that either service accepts it.
-- A reboot of a real server, by hand or by `os_baseline_auto_reboot_time`. The harness restarts the server's container, which starts systemd and every unit again but boots no kernel.
+- A reboot of a real server other than one Ubuntu 26.04 VPS. There, unattended-upgrades rebooted the server at the time set in `os_baseline_auto_reboot_time`, and it answered on the tailnet again 30 seconds later with every check passing. The harness restarts the server's container, which starts systemd and every unit again but boots no kernel.
 - `docker_lockdown` against real Docker forwarding traffic. The rules are checked; the traffic is not.
+- Tailscale without its own firewall rules, reached from behind a strict NAT. On one real server, reached from one client network, the path was direct after a reboot, and the firewall dropped every packet sent to `41641/udp` on the public address. A client behind a strict NAT may stay on a relay, and that has not been tried. The harness checks the rules in the kernel, and that a restarted server with nothing open for Tailscale answers on the tailnet again.
+- An update of Tailscale or CrowdSec that unattended-upgrades installs by itself. The harness checks in a dry run that an older Tailscale would be upgraded, and that both origin names match what apt reads from the two repositories. The nightly run on a real server lists both origins as allowed, but no new version has come out since, so it has not been seen installing one.
 - A full Ansible run through Docker Desktop, when the container reaches the tailnet through the host's Tailscale client. The container's MTU (1500) is larger than the tailnet's (1280), which can stall large transfers.
 
 ## License

@@ -36,11 +36,20 @@ public_allowed() {
     }' | LC_ALL=C sort -u
 }
 public_ports_are_exactly() { [ "$(echo $(public_allowed))" = "$1" ]; }
+# Read from the kernel, not from ufw: Tailscale's own chains (ts-input, ts-forward) sit ahead of ufw's and
+# accept everything on tailscale0 and 41641/udp from anywhere, and `ufw status` shows none of it.
+no_tailscale_rules() {
+  local rules
+  rules="$(iptables -S)" || return 1
+  ! grep -Eq -- '(^-N|-j) ts-' <<<"$rules
+$(ip6tables -S 2>/dev/null)"
+}
 
 # --- firewall -------------------------------------------------------------------------------------
 check "ufw is active" ufw_says '^Status: active'
 check "ufw denies incoming by default" ufw_says '^Default: deny \(incoming\)'
 check "ufw allows everything in on tailscale0" ufw_says '^Anywhere on tailscale0 +ALLOW'
+check "Tailscale leaves the firewall to ufw" no_tailscale_rules
 echo "INFO  publicly allowed ports: [$(echo $(public_allowed))]"
 check "the publicly allowed ports are exactly [{{ firewall_public_allowed | join(' ') }}]" \
   public_ports_are_exactly "{{ firewall_public_allowed | join(' ') }}"

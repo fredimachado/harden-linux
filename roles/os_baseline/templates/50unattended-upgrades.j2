@@ -1,16 +1,21 @@
-// Managed by {{ managed_prefix }} - security origins only; a reboot only at os_baseline_auto_reboot_time.
+// Managed by {{ managed_prefix }} - the distribution's security origins and os_baseline_auto_update_origins;
+// a reboot only at os_baseline_auto_reboot_time.
 {% if ansible_facts.distribution == 'Ubuntu' %}
 Unattended-Upgrade::Allowed-Origins {
         "${distro_id}:${distro_codename}-security";
         "${distro_id}ESMApps:${distro_codename}-apps-security";
         "${distro_id}ESM:${distro_codename}-infra-security";
 };
-{% else %}
-// Debian: its security archive is told apart by codename and label, not by suite (stable-security).
-Unattended-Upgrade::Origins-Pattern {
-        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
-};
 {% endif %}
+Unattended-Upgrade::Origins-Pattern {
+{% if ansible_facts.distribution != 'Ubuntu' %}
+        // Debian: its security archive is told apart by codename and label, not by suite (stable-security).
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+{% endif %}
+{% for pattern in os_baseline_auto_update_origins %}
+        "{{ pattern }}";
+{% endfor %}
+};
 Unattended-Upgrade::Package-Blacklist {
 };
 {% if os_baseline_auto_reboot_time | length > 0 %}

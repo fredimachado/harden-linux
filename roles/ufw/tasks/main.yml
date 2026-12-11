@@ -1,5 +1,6 @@
 ---
-# The firewall: allow in on tailscale0, default deny incoming, allow only the declared public ports.
+# The firewall: allow in on tailscale0, default deny incoming, allow only the declared public ports,
+# and no rules of Tailscale's own beside ufw's.
 # Never `ufw reset`: the rules are reconciled, so the firewall is never briefly open or shut.
 - name: Install ufw
   ansible.builtin.apt:
@@ -89,7 +90,21 @@
     group: root
     mode: "0644"
 
-# Connections are never multiplexed (ansible.cfg), so this is a brand-new login over the tailnet.
+# Tailscale's own chains (ts-input, ts-forward) sit ahead of ufw's: they accept everything on tailscale0
+# and 41641/udp from anywhere, whatever the rules above say. A new node joins without them (the tailscale
+# role); this is for a node that joined earlier, and for a setting someone changed back. Only now, when
+# the rule above admits the tailnet. `tailscale set` does nothing when the setting is already off.
+- name: Read the firewall rules in the kernel
+  ansible.builtin.command: iptables -S
+  register: ufw_kernel_rules
+  changed_when: false
+
+- name: Keep Tailscale's own rules out of the firewall
+  ansible.builtin.command: tailscale set --netfilter-mode=off
+  changed_when: "' ts-' in ufw_kernel_rules.stdout"
+
+# Connections are never multiplexed (ansible.cfg), so this is a brand-new login over the tailnet, and
+# ufw's rule is now the only thing that lets it in.
 - name: Log in again with a fresh connection
   ansible.builtin.wait_for_connection:
     timeout: 30

@@ -41,8 +41,12 @@ shadow_entry="$(e2e_target getent shadow deploy)" # captured first, see the note
 grep -q '^deploy:\$6\$' <<<"$shadow_entry" || fail "deploy's password is not a SHA-512 hash"
 [ "$(e2e_target ls /etc/ssh/sshd_config.d)" = 50-cloud-init.conf ] || fail "stage 1 touched /etc/ssh/sshd_config.d: $(e2e_target ls /etc/ssh/sshd_config.d)"
 [ -z "$(e2e_target sh -c 'ls /run | grep -i authkey || true')" ] || fail "the staged auth key is still in /run"
+# The node joins with Tailscale's own firewall rules off (--netfilter-mode=off): stage 2 has not run,
+# so nothing else can have removed them.
+ts_rules="$(e2e_target sh -c "iptables -S | grep -E -- '(^-N|-j) ts-' || true")"
+[ -z "$ts_rules" ] || fail "the node joined with Tailscale's own firewall rules: $ts_rules"
 no_secret_in_output "fresh server" "$authkey" "$ADMIN_PASSWORD" "$E2E_ROOT_PASSWORD" '$6$'
-pass "fresh server: on the tailnet, admin ssh proven, public door open, no secret printed"
+pass "fresh server: on the tailnet, admin ssh proven, public door open, no firewall rules of Tailscale's, no secret printed"
 
 # 2. later run: nothing to give, stage 1 skipped, gate passes, nothing changes
 harden_stage1 target

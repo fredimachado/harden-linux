@@ -40,7 +40,7 @@
     name: "{{ os_baseline_packages }}"
     state: present
 
-# --- unattended security upgrades ---------------------------------------------------------------
+# --- unattended upgrades: the security archive and os_baseline_auto_update_origins --------------
 - name: Write the APT periodic configuration
   ansible.builtin.copy:
     dest: /etc/apt/apt.conf.d/20auto-upgrades
@@ -52,7 +52,7 @@
       APT::Periodic::Unattended-Upgrade "1";
       APT::Periodic::AutocleanInterval "7";
 
-- name: Write the security-only unattended-upgrades policy
+- name: Write the unattended-upgrades policy
   ansible.builtin.template:
     src: 50unattended-upgrades.j2
     dest: /etc/apt/apt.conf.d/50unattended-upgrades

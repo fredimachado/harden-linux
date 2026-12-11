@@ -96,7 +96,9 @@ succeeded "all roles on"
 assert_locked
 on_target -e "$STATE/lockdown-confirmed" || fail "no lockdown-confirmed marker"
 grep -qE '(^|[^A-Za-z])FAIL( |$)' <<<"$out" && { echo "$out"; fail "a verify check failed"; }
+has_ok "Tailscale leaves the firewall to ufw" # also with CrowdSec's rule and the DOCKER-USER chain in the kernel
 has_ok "unattended-upgrades is enabled"
+has_ok "unattended-upgrades reboots at 04:30 when an update needs it" # the default
 has_ok "sysctl net.ipv4.tcp_syncookies is 1"
 has_ok "journald limits are in place"
 has_ok "IPv6 is disabled"
@@ -170,6 +172,8 @@ pass "second run: changed=0, DOCKER-USER unchanged"
 
 # 3b. a reboot, as far as a container can have one: it is restarted, so systemd starts every unit again
 # and /run is empty. The tailnet, the firewall and the hardening services must come back by themselves.
+# Nothing is open for Tailscale (verify checks the ports and the chains below), so the client's first
+# packets reach the server through the relay. This is how a real server is reached after a reboot.
 docker restart "$_E2E_TARGET" >/dev/null
 e2e_client_can_connect "$(e2e_target_tailnet_ip)" 22 180 || fail "the tailnet path did not come back after the restart"
 assert_locked
@@ -397,6 +401,13 @@ e2e_target apt-get install -y -qq --allow-downgrades "tailscale=$older" >/dev/nu
 [ "$(e2e_target dpkg-query -W -f '${Version}' tailscale)" = "$older" ] || fail "the downgrade to tailscale $older did not happen"
 e2e_client_can_connect "$(e2e_target_tailnet_ip)" 22 60 || fail "the tailnet path did not come back after the downgrade"
 assert_tailnet_ssh_works deploy "$admin_key"
+# Left alone, the server would do this upgrade by itself: Tailscale's repository is one of the origins
+# unattended-upgrades installs from (os_baseline_auto_update_origins). A dry run: nothing is installed.
+unattended="$(e2e_target unattended-upgrade --dry-run -d 2>&1 || true)"
+grep -qE '^Packages that will be upgraded:.* tailscale( |$)' <<<"$unattended" ||
+  fail "unattended-upgrades would not upgrade tailscale: $(grep -E 'Allowed origins are|Packages that will be upgraded|Checking: tailscale' <<<"$unattended" || true)"
+[ "$(e2e_target dpkg-query -W -f '${Version}' tailscale)" = "$older" ] || fail "the dry run of unattended-upgrades changed tailscale"
+pass "unattended-upgrades would upgrade tailscale $older by itself (dry run)"
 e2e_write_inventory os_baseline_upgrade_packages=true
 upgrade_log="$E2E_WORK/upgrade.log"
 rm -f "$upgrade_log"

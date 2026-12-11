@@ -76,6 +76,22 @@
     quiet: true
   loop: "{{ public_ports }}"
 
+# Each entry is written between quotes into an apt configuration file, and a file apt cannot parse
+# stops every apt command on the server.
+- name: Check os_baseline_auto_update_origins
+  ansible.builtin.assert:
+    that:
+      - os_baseline_auto_update_origins is sequence
+      - os_baseline_auto_update_origins is not string
+      - os_baseline_auto_update_origins is not mapping
+      - os_baseline_auto_update_origins | reject('string') | list | length == 0
+      - os_baseline_auto_update_origins | map('string') | reject('match', '^[a-z]+=[A-Za-z0-9 ._:/+,=${}-]+$') | list | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}: os_baseline_auto_update_origins must be a list of unattended-upgrades origin
+      patterns such as ["origin=Tailscale", "origin=Docker"] (letters, digits, spaces and . _ : / + , = $ { } -).
+      An empty list leaves only the distribution's security updates.
+    quiet: true
+
 # Not a string = YAML read an unquoted time as a number (12:30 is 750).
 - name: Check os_baseline_auto_reboot_time
   ansible.builtin.assert:
@@ -95,6 +111,17 @@
     fail_msg: >-
       {{ inventory_hostname }}: os_baseline_timezone '{{ os_baseline_timezone }}' is not a timezone name such as
       "UTC" or "Europe/Lisbon" (the names `timedatectl list-timezones` prints). Leave it empty to keep the server's.
+    quiet: true
+
+# The alert channels are CrowdSec's, and CrowdSec is off by default. A channel switched on without it
+# would post nothing and say nothing.
+- name: Check the alert channels have CrowdSec
+  ansible.builtin.assert:
+    that: (crowdsec_enabled | bool) or not ((crowdsec_telegram_enabled | bool) or (crowdsec_discord_enabled | bool))
+    fail_msg: >-
+      {{ inventory_hostname }}: crowdsec_telegram_enabled or crowdsec_discord_enabled is true but crowdsec_enabled
+      is false. The alerts, and the daily check that posts to them, come with CrowdSec: set crowdsec_enabled: true
+      as well, or switch the channel off.
     quiet: true
 
 # The CrowdSec alert channels need their secrets (plain variables from secrets.yml or -e). A channel
