@@ -15,7 +15,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
 # Add a base image here together with its version in roles/preflight/defaults/main.yml.
 # E2E_BASES (space-separated) runs a subset, e.g. while one distribution is being fixed.
-read -ra BASES <<<"${E2E_BASES:-ubuntu:22.04 ubuntu:24.04 debian:12 debian:13}"
+read -ra BASES <<<"${E2E_BASES:-ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 debian:12 debian:13}"
 
 ADMIN_PASSWORD="admin-console-pw-$$"
 STATE=/var/lib/harden-linux

@@ -149,7 +149,7 @@ pass "a missing password or a passphrase-protected key is refused when there is 
 e2e_reset_target ubuntu:20.04
 harden_stage1 target --password
 refused "unsupported distribution" "20.04"
-grep -qF '22.04' <<<"$out" && grep -qF '24.04' <<<"$out" || { echo "$out"; fail "supported versions not listed"; }
+grep -qF '22.04' <<<"$out" && grep -qF '24.04' <<<"$out" && grep -qF '26.04' <<<"$out" || { echo "$out"; fail "supported versions not listed"; }
 pass "Ubuntu 20.04 is refused with the supported versions listed"
 
 # leave a default server behind

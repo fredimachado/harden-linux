@@ -21,7 +21,7 @@ At the end, SSH accepts keys only, over the tailnet. Public traffic reaches only
 - **Docker**, running, on the control machine. Docker Desktop on Windows or Docker Engine on Linux.
 - **The control machine on the tailnet**, and allowed by the tailnet's access rules to reach the server on TCP port 22. The tailnet probe and the gate both run from the launcher's container, so the container must be able to reach the server's tailnet address too.
 - **A Tailscale auth key.** See [Tailscale auth key](#tailscale-auth-key).
-- **A supported distribution** on the server: Ubuntu 22.04 or 24.04, Debian 12 or 13. The first step on the server reads `/etc/os-release` and refuses anything else before the server is changed.
+- **A supported distribution** on the server: Ubuntu 22.04, 24.04 or 26.04, Debian 12 or 13. The first step on the server reads `/etc/os-release` and refuses anything else before the server is changed.
 - **First contact:** a root account, or a sudo-capable user, that accepts either a password or a key on port 22 at the public address.
 - **An admin key pair.** The private half stays on your machine. By default the launcher uses the first of `~/.ssh/id_ed25519` and `~/.ssh/id_rsa` that exists. The gate logs in with it, so the launcher must be able to use it. The guided setup takes the public half from that key; written by hand, the public half goes in the inventory. With no key at all, no inventory yet and a terminal, the launcher offers to create `~/.ssh/id_ed25519` with `ssh-keygen -t ed25519`. It never overwrites a file.
 - **A shell for the launcher:** `bash` for `harden.sh` (Linux, macOS or Git Bash on Windows), or PowerShell 7 or Windows PowerShell 5.1 for `harden.ps1`.

@@ -98,7 +98,7 @@ The reasoning behind all this (the two doors, the order of the stages, the break
 
 Work through this list before the first run.
 
-- [ ] **A server from a provider.** The tool does not create servers and never talks to a provider. You need the server's public IP, and the way you log in the first time: the `root` password, or an SSH key the provider installed. The first-contact account may also be a sudo-capable user such as `ubuntu` (the guided setup asks for it as "User to log in as now"; in the inventory it is `bootstrap_user`). The server must run Ubuntu 22.04 or 24.04, or Debian 12 or 13.
+- [ ] **A server from a provider.** The tool does not create servers and never talks to a provider. You need the server's public IP, and the way you log in the first time: the `root` password, or an SSH key the provider installed. The first-contact account may also be a sudo-capable user such as `ubuntu` (the guided setup asks for it as "User to log in as now"; in the inventory it is `bootstrap_user`). The server must run Ubuntu 22.04, 24.04 or 26.04, or Debian 12 or 13.
 - [ ] **Know where the provider's web console is.** This is your break-glass: if SSH and Tailscale both fail, the console is the only way in. Find it now, and check that you can open it. The tool cannot reach it for you.
 - [ ] **A Tailscale account, with Tailscale installed and connected on the machine you run the launcher from.** The launcher's container must reach the server's tailnet address, so your machine has to be on the tailnet. If `tailscale status` shows your machine as connected, you are set. Docker Desktop reaching the tailnet through the host's Tailscale client is part of what is [not verified](#7-what-has-not-been-verified).
 - [ ] **A Tailscale auth key, created by hand.** The tool cannot create one. You make it in the Tailscale admin console, in your browser. The tool joins the server with that key and nothing else: there is no browser login flow, and no OAuth client or tag option in the tool. Choosing the key's settings:
@@ -549,7 +549,7 @@ If a run takes longer than the timer's delay between arming and confirming (a ve
 ### Unsupported distribution
 
 ```
-web1: unsupported distribution <name> <version>. Supported: Ubuntu 22.04, 24.04; Debian 12, 13.
+web1: unsupported distribution <name> <version>. Supported: Ubuntu 22.04, 24.04, 26.04; Debian 12, 13.
 ```
 
 The tool reads `/etc/os-release` as its first step on the server, before anything is changed, and refuses anything else. Rebuild the server with a supported image.
