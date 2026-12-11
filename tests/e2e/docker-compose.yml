@@ -37,7 +37,11 @@ services:
         ipv4_address: 172.31.250.2
 
   tsclient:
-    image: tailscale/tailscale:v1.104.7
+    # Keep this at least as new as the tailscale the target installs (the newest one in its seeded
+    # apt cache). headscale v0.29.7 tells each node that every peer has the viewer's own capability
+    # version, so a 1.106 target took a 1.104 client for one that speaks the hybrid post-quantum
+    # WireGuard handshake (capver 152) and dropped its classic handshakes: no tailnet traffic at all.
+    image: tailscale/tailscale:v1.106.4
     container_name: harden-e2e-tsclient
     # kernel mode on purpose: throwaway containers share this netns and need a real tailscale0 route
     entrypoint: ["tailscaled", "--state=/var/lib/tailscale/tailscaled.state", "--socket=/var/run/tailscale/tailscaled.sock"]
