@@ -1,0 +1,33 @@
+---
+# The admin's sudo rule. Stage 1 writes it for a new account; stage 2 writes it again on every run, so a
+# change of admin_passwordless_sudo reaches a server whose later runs skip stage 1.
+#
+# Without passwordless sudo the admin needs a password, or nobody (this tool included) could use sudo
+# again: that is checked before the rule is written.
+- name: Read the admin's password status
+  ansible.builtin.command: "passwd -S {{ admin_username }}"
+  register: admin_user_password_status
+  changed_when: false
+  failed_when: false
+  when: not (admin_passwordless_sudo | bool)
+
+- name: Check the admin has a password for sudo
+  ansible.builtin.assert:
+    that:
+      - admin_user_password_status.rc == 0
+      - (admin_user_password_status.stdout.split() | default([]))[1] | default('') == 'P'
+    fail_msg: >-
+      {{ inventory_hostname }}: admin_passwordless_sudo is false, but the account '{{ admin_username }}' has no
+      password, so sudo could never be used again. Give it one first (the console password on a first run,
+      or `sudo passwd {{ admin_username }}` on the server), then run again. Nothing has been changed.
+    quiet: true
+  when: not (admin_passwordless_sudo | bool)
+
+- name: Set the admin's sudo rule
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/{{ managed_prefix }}-{{ admin_username }}"
+    content: "{{ admin_username }} ALL=(ALL) {{ 'NOPASSWD:' if admin_passwordless_sudo | bool else '' }}ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s

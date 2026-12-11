@@ -72,7 +72,7 @@ docker build -q -f "$PSScriptRoot\runner\Dockerfile" -t harden-linux-runner $PSS
 if ($LASTEXITCODE -ne 0) { Stop-Harden 'building the runner image failed' }
 
 $tty = if ([Console]::IsInputRedirected) { '-i' } else { '-it' }
-$envArgs = foreach ($name in 'TS_AUTHKEY', 'HARDEN_SSH_PASSWORD', 'HARDEN_ADMIN_PASSWORD', 'HARDEN_VAULT_PASSWORD', 'HARDEN_INVENTORY', 'HARDEN_STATE_DIR', 'HARDEN_SECRETS') { '-e'; $name }
+$envArgs = foreach ($name in 'TS_AUTHKEY', 'HARDEN_SSH_PASSWORD', 'HARDEN_ADMIN_PASSWORD', 'HARDEN_SUDO_PASSWORD', 'HARDEN_VAULT_PASSWORD', 'HARDEN_INVENTORY', 'HARDEN_STATE_DIR', 'HARDEN_SECRETS') { '-e'; $name }
 $dockerArgs = @()
 if ($env:HARDEN_DOCKER_ARGS) { $dockerArgs = @($env:HARDEN_DOCKER_ARGS -split '\s+' | Where-Object { $_ }) }
 

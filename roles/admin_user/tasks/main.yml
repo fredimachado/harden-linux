@@ -25,14 +25,8 @@
     password: "{{ admin_password_hash if admin_user_has_password | bool else omit }}"
     update_password: "{{ 'always' if admin_user_has_password | bool else omit }}"
 
-- name: Allow the admin passwordless sudo
-  ansible.builtin.copy:
-    dest: "/etc/sudoers.d/{{ managed_prefix }}-{{ admin_username }}"
-    content: "{{ admin_username }} ALL=(ALL) NOPASSWD:ALL\n"
-    owner: root
-    group: root
-    mode: "0440"
-    validate: visudo -cf %s
+- name: Give the admin sudo
+  ansible.builtin.include_tasks: sudo.yml
 
 - name: Install the admin's public key
   ansible.posix.authorized_key:

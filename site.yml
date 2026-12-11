@@ -57,6 +57,9 @@
     ansible_ssh_extra_args: >-
       -o PreferredAuthentications=publickey -o PasswordAuthentication=no
       -o KbdInteractiveAuthentication=no
+    # The admin's password for sudo, when admin_passwordless_sudo is false. Empty = sudo -n, as with
+    # passwordless sudo. Set here, so it overrides the bootstrap user's become password of stage 1.
+    ansible_become_password: "{{ admin_sudo_password | default('') }}"
   roles:
     - tailnet_gate
 
@@ -85,6 +88,10 @@
       ansible.builtin.import_role:
         name: verify
         tasks_from: break_glass
+    - name: Set the admin's sudo rule (admin_passwordless_sudo)
+      ansible.builtin.import_role:
+        name: admin_user
+        tasks_from: sudo
     # 2. The OS baseline first: a package upgrade can outlast the rollback window, and it locks nothing.
     - name: Bring the OS to its baseline
       ansible.builtin.import_role:

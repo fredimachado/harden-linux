@@ -51,6 +51,11 @@ check "sshd refuses root login" sshd_uses 'permitrootlogin no'
 check "sshd refuses passwords" sshd_uses 'passwordauthentication no'
 check "sshd admits only {{ admin_username }}" sshd_uses 'allowusers {{ admin_username }}'
 
+# --- sudo -----------------------------------------------------------------------------------------
+check "sudo {{ 'does not ask' if admin_passwordless_sudo | bool else 'asks' }} {{ admin_username }} for a password" \
+  grep -qxF "{{ admin_username }} ALL=(ALL) {{ 'NOPASSWD:' if admin_passwordless_sudo | bool else '' }}ALL" \
+  "/etc/sudoers.d/{{ managed_prefix }}-{{ admin_username }}"
+
 # --- tailscale ------------------------------------------------------------------------------------
 check "Tailscale is running" tailscale_running
 

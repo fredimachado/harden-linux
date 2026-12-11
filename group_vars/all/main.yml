@@ -30,6 +30,12 @@ tailnet_gate_timeout: 60
 # Secrets arrive as plain variables, never read by a role from the environment or a vault by name:
 #   tailscale_auth_key    auth key for the first join (empty/undefined = server is already on the tailnet)
 #   admin_password_hash   SHA-512 crypt hash of the admin's console password (empty/undefined = leave it)
+#   admin_sudo_password   the admin's password, for sudo in stages 2 and 3 when admin_passwordless_sudo
+#                         is false (empty/undefined = sudo without a password)
+
+# true = the admin runs sudo without a password. false = sudo asks for the admin's password (its console
+# password), and the launcher asks for it on every run (or reads HARDEN_SUDO_PASSWORD).
+admin_passwordless_sudo: true
 
 # --- The lockdown (stages 2 and 3) ---------------------------------------------------------------
 

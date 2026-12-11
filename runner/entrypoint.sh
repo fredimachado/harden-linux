@@ -16,10 +16,13 @@
 #   HARDEN_SSH_PASSWORD     password for the bootstrap user (--password)
 #   TS_AUTHKEY              Tailscale auth key; empty is fine when the server is already on the tailnet
 #   HARDEN_ADMIN_PASSWORD   console (break-glass) password of the admin account; empty = leave it alone
+# Every run, when the host has admin_passwordless_sudo: false (given anyway, it is used anyway):
+#   HARDEN_SUDO_PASSWORD    the admin's password, for sudo in stages 2 and 3; on a first run the console
+#                           password above is used when this is not set
 # Every run, when secrets.yml (HARDEN_SECRETS, relative to the repository) exists:
 #   HARDEN_VAULT_PASSWORD   password of the file when it is encrypted with ansible-vault
 # The auth key and the password's SHA-512 hash reach Ansible as plain variables through one 0600 vars
-# file on the tmpfs; the clear-text password never does. The vault password reaches Ansible through
+# file on the tmpfs; the clear-text console password does only as the sudo password, through another. The vault password reaches Ansible through
 # a 0600 password file on the same tmpfs.
 #
 # Private keys arrive as /keys/bootstrap and /keys/admin (read-only mounts, optional). They are
@@ -210,6 +213,18 @@ run_interview() {
 }
 [ "$want_interview" = 0 ] || run_interview
 
+# --- the host's settings the launcher itself needs ------------------------------------------------
+# From the inventory and the repository's group_vars (--playbook-dir), as the playbook will see them.
+read -r admin_name passwordless_sudo < <(
+  ansible-inventory -i "$inventory" --playbook-dir /work --host "$host" 2>/dev/null | python3 -I -c '
+import json, sys
+hostvars = json.load(sys.stdin)
+value = hostvars.get("admin_passwordless_sudo", True)
+on = value if isinstance(value, bool) else str(value).strip().lower() in ("true", "yes", "on", "1")
+print(hostvars.get("admin_username") or "the admin", "true" if on else "false")
+'
+) || die "cannot read the settings of $host from $inventory_rel"
+
 # --- first run or later run --------------------------------------------------------------------
 tailnet_address="$tailnet_flag"
 if [ -z "$tailnet_address" ] && [ -f "$state/$host.json" ]; then
@@ -301,11 +316,35 @@ vars_ = {"tailscale_auth_key": sys.argv[1], "admin_password_hash": sys.argv[2]}
 print(json.dumps({k: v for k, v in vars_.items() if v}))
 ' "$auth_key" "$admin_password_hash" >"$secrets/secret-vars.json")
   args+=(-e "@$secrets/secret-vars.json")
+  first_run_admin_password="$admin_password"
   unset auth_key admin_password admin_password_again admin_password_hash
 fi
 
+# --- the admin's sudo password --------------------------------------------------------------------
+# Stages 2 and 3 run sudo as the admin. With admin_passwordless_sudo false that takes the admin's
+# password: HARDEN_SUDO_PASSWORD, else the console password typed for this first run, else a prompt.
+# Given while sudo is passwordless (to switch a server back to passwordless sudo), it is used too.
+sudo_password="${HARDEN_SUDO_PASSWORD:-}"
+if [ -z "$sudo_password" ] && [ "$passwordless_sudo" = false ]; then
+  if [ -n "${first_run_admin_password:-}" ]; then
+    sudo_password="$first_run_admin_password"
+  elif [ -t 0 ]; then
+    read -rsp "Sudo password of $admin_name on $host: " sudo_password
+    echo >&2
+  else
+    die "$host has admin_passwordless_sudo: false, so sudo needs the password of $admin_name: set HARDEN_SUDO_PASSWORD, or run the launcher from a terminal so it can ask."
+  fi
+  [ -n "$sudo_password" ] || die "$host has admin_passwordless_sudo: false, and the password of $admin_name is empty."
+fi
+if [ -n "$sudo_password" ]; then
+  (umask 077 && python3 -I -c 'import json, sys; print(json.dumps({"admin_sudo_password": sys.argv[1]}))' \
+    "$sudo_password" >"$secrets/sudo-vars.json")
+  args+=(-e "@$secrets/sudo-vars.json")
+fi
+unset sudo_password first_run_admin_password
+
 # Nothing below needs the environment's secrets, and Ansible's children should not inherit them.
-unset TS_AUTHKEY HARDEN_ADMIN_PASSWORD HARDEN_SSH_PASSWORD HARDEN_VAULT_PASSWORD
+unset TS_AUTHKEY HARDEN_ADMIN_PASSWORD HARDEN_SSH_PASSWORD HARDEN_VAULT_PASSWORD HARDEN_SUDO_PASSWORD
 
 # --- run ---------------------------------------------------------------------------------------
 claim "$state"

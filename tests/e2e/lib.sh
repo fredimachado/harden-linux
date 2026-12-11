@@ -555,7 +555,7 @@ e2e_harden_pty() {
   _e2e_pty --network "container:$_E2E_TSCLIENT" \
     -v "$(_e2e_native "$E2E_REPO"):/work" \
     -v "$(_e2e_native_file "$(e2e_keypair admin)"):/keys/admin:ro" \
-    -e TS_AUTHKEY -e HARDEN_SSH_PASSWORD -e HARDEN_ADMIN_PASSWORD -e HARDEN_VAULT_PASSWORD \
+    -e TS_AUTHKEY -e HARDEN_SSH_PASSWORD -e HARDEN_ADMIN_PASSWORD -e HARDEN_SUDO_PASSWORD -e HARDEN_VAULT_PASSWORD \
     -e HARDEN_INVENTORY=tests/e2e/.work/inventory/hosts.yml -e HARDEN_STATE_DIR=tests/e2e/.work/state \
     -e HARDEN_SECRETS=tests/e2e/.work/secrets.yml -e ANSIBLE_NOCOLOR=1 \
     -- ${pairs[@]+"${pairs[@]}"} -- harden-entrypoint "$@"

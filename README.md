@@ -9,12 +9,12 @@ New to this tool? Start with the [beginner's guide](docs/guide.md), a walk-throu
 The server has two doors. The public door is SSH on the server's public address, used for first contact. The tailnet door is SSH over Tailscale, used from then on. The run moves access from the first door to the second, and closes the first only after the second has been proven.
 
 1. **Validate.** Checks the inventory values. The server is not contacted.
-2. **Stage 1, public door open.** Creates the admin user (sudo group, passwordless sudo, your public key), installs Tailscale and joins the tailnet. Refuses a node key that expires. Public SSH, including password login, is still fully open at the end of this stage.
+2. **Stage 1, public door open.** Creates the admin user (sudo group, passwordless sudo unless you turn it off, your public key), installs Tailscale and joins the tailnet. Refuses a node key that expires. Public SSH, including password login, is still fully open at the end of this stage.
 3. **Gate.** From your machine, opens a new key-only SSH login as the admin over the tailnet. If that fails, the run stops with the public door untouched.
 4. **Stage 2, lockdown over the tailnet.** Re-checks the key expiry and the break-glass password. Then upgrades packages, before the timer is armed, because the upgrade can outlast the rollback window and locks nothing. Then arms a rollback timer (15 minutes by default; later runs on a confirmed server arm it too), hardens SSH (keys only, no root, admin only) and sets the firewall: deny incoming by default, allow everything arriving on `tailscale0`, allow `public_ports`. Optional hardening follows.
 5. **Stage 3, verify and confirm.** Runs checks on the server, then checks from your machine that public SSH no longer answers and that the tailnet login still works. If everything passes, the rollback timer is cancelled and a `lockdown-confirmed` marker is written. If the run stops before that, the timer rolls the server back: to the stage 1 state on a server that was never confirmed, to the last confirmed lockdown on one that was.
 
-At the end, SSH accepts keys only, over the tailnet. Public traffic reaches only the ports in `public_ports` (and `41641/udp` when `tailscale_direct_connections` is on). The admin account has passwordless sudo and, if you set one, a console password for break-glass.
+At the end, SSH accepts keys only, over the tailnet. Public traffic reaches only the ports in `public_ports` (and `41641/udp` when `tailscale_direct_connections` is on). The admin account has passwordless sudo (or, with `admin_passwordless_sudo: false`, sudo that asks for its password) and, if you set one, a console password for break-glass.
 
 ## Requirements
 
@@ -207,6 +207,7 @@ Environment variables:
 | `TS_AUTHKEY` | Tailscale auth key for the first join. Empty is fine when the server is already on the tailnet. |
 | `HARDEN_SSH_PASSWORD` | SSH password of the bootstrap user, for `--password`. |
 | `HARDEN_ADMIN_PASSWORD` | Console (break-glass) password of the admin account. First run only. Empty leaves the account as it is. |
+| `HARDEN_SUDO_PASSWORD` | The admin's password, for sudo in stages 2 and 3. Needed on every run of a host with `admin_passwordless_sudo: false`; on a first run the console password is used when this is not set, and on a terminal the launcher asks. Given for a host with passwordless sudo, it is used as well, which is how a server is switched back. |
 | `HARDEN_VAULT_PASSWORD` | Password of an ansible-vault encrypted `secrets.yml`. |
 | `HARDEN_INVENTORY` | Inventory file, relative to the repository root. Default `inventory/hosts.yml`. |
 | `HARDEN_STATE_DIR` | Control-machine state directory, relative to the repository root. Default `.state`. |
@@ -234,6 +235,7 @@ Set these in the host entry of `inventory/hosts.yml`. Any variable in `group_var
 | `tailscale_allow_key_expiry` | `false` | Accept a node key that expires. See [Tailscale auth key](#tailscale-auth-key). |
 | `tailscale_login_server` | `""` | Headscale control server URL. Empty means Tailscale's service. |
 | `rollback_timer_delay` | `15m` | How long an unconfirmed lockdown stays in place before the rollback runs (systemd time span). |
+| `admin_passwordless_sudo` | `true` | `false` = sudo asks the admin for its password (the console password), on the server and in every run of the launcher. See [Sudo with a password](#sudo-with-a-password). |
 | `break_glass_user` | the admin account | The account that must have a console password. Set `root` to rely on the provider's root console login instead. |
 | `managed_prefix` | `harden-linux` | Prefix of every file, unit and comment the roles write on the server. See the note below. |
 | `ssh_allow_tcp_forwarding` | `false` | `true` keeps SSH port forwarding and remote editors working. |
@@ -303,7 +305,13 @@ docker run --rm -it -v "${PWD}:/work" -w /work harden-linux-runner ansible-vault
 
 An encrypted file needs its password on every run. The launcher takes it from `HARDEN_VAULT_PASSWORD`, or asks for it on a terminal. Without a terminal and without that variable, the launcher refuses. The password goes to a 0600 file on a tmpfs and is removed when the launcher exits.
 
-The Tailscale auth key and the passwords are held in a tmpfs inside the container and removed when the launcher exits. The admin console password reaches Ansible only as a SHA-512 crypt hash.
+The Tailscale auth key and the passwords are held in a tmpfs inside the container and removed when the launcher exits. The admin console password reaches Ansible as a SHA-512 crypt hash, to set it, and, with `admin_passwordless_sudo: false`, in clear text as the sudo password of stages 2 and 3, through a 0600 file on the same tmpfs.
+
+### Sudo with a password
+
+By default the admin runs sudo without a password. With `admin_passwordless_sudo: false` the sudo rule becomes `<admin> ALL=(ALL) ALL`, so sudo asks for the admin's password, which is its console password. A stolen SSH key then gives a shell but not root. The cost is that every run of the launcher needs that password too, because stages 2 and 3 use sudo: it takes `HARDEN_SUDO_PASSWORD`, or asks on a terminal. A first run uses the console password typed for it.
+
+Stage 2 writes the sudo rule on every run, so the setting can be changed on a server that is already locked down. Before it requires a password, the run checks that the admin has one; without one, it stops before anything is locked down. A wrong password stops the run at its first sudo, before the rollback timer is armed. To switch back to passwordless sudo, set the variable to `true` and give the password once more in `HARDEN_SUDO_PASSWORD`: the server still asks for it until that run has changed the rule, and with the variable `true` the launcher does not prompt for it. `verify` reports which of the two rules is in place.
 
 ## Safety net and break-glass
 

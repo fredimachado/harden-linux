@@ -30,7 +30,7 @@ You run one command on your own computer. The command starts a Docker container 
 
 **After** (what the tool leaves, with the defaults):
 
-- An admin user, `deploy`, with your SSH key and passwordless `sudo`. The user also has a console password, used only if everything else fails.
+- An admin user, `deploy`, with your SSH key and passwordless `sudo` (you can make sudo ask for a password instead, see step e). The user also has a console password, used only if everything else fails.
 - SSH accepts keys only, only for `deploy`, and root login is refused. The server is reachable over your tailnet (your private Tailscale network).
 - The firewall denies all incoming traffic except what arrives over Tailscale and the ports you listed in `public_ports` (for a web server, 80 and 443). Public SSH on port 22 is closed.
 - Security updates install automatically, and the packages were upgraded once during the run. The server is rebooted only if you set a time for it.
@@ -190,6 +190,8 @@ The `os_baseline` role always runs (unattended security upgrades, ufw, kernel ha
 **Docker note.** With `docker_lockdown_enabled` on, new connections from the public interface to ports that Docker containers publish are dropped, even when that port is in `public_ports`. `public_ports` opens ports for services that run directly on the host. If you plan to publish container ports to the world, read [Optional hardening](../README.md#optional-hardening) first.
 
 Off by default, for later: `tailscale_direct_connections` (also allow `41641/udp` so Tailscale can use direct paths), `ssh_allow_tcp_forwarding` (set `true` for SSH port forwarding and remote editors), `os_baseline_timezone` (the server's timezone, for example `UTC`), `os_baseline_auto_reboot_time` (a time such as `"04:30"` at which the server reboots when an update needs it), and the CrowdSec Telegram and Discord alerts.
+
+One setting is on by default and you may want to turn it off: `admin_passwordless_sudo`. With `admin_passwordless_sudo: false`, sudo asks the admin for its password (the console password you type on the first run). Someone who steals your SSH key then gets a shell but not root. In exchange, every later run of the launcher asks for that password too (or reads it from `HARDEN_SUDO_PASSWORD`). See [Sudo with a password](../README.md#sudo-with-a-password).
 
 A beginner on a normal (virtual-machine type) VPS can use the defaults. If your VPS is a container type, add to the host entry:
 

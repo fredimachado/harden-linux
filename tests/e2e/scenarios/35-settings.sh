@@ -82,6 +82,43 @@ assert_public_ssh_closed
 assert_tailnet_ssh_works deploy "$admin_key"
 pass "sources changed: 443 is closed to the old source, the removed ports are closed"
 
+# 5. admin_passwordless_sudo: false. sudo asks deploy for its password, the console password: a first
+# run uses the one it was given, a later run needs HARDEN_SUDO_PASSWORD (no terminal here).
+timer_state() { e2e_target systemctl is-active harden-linux-rollback.timer 2>/dev/null || true; }
+e2e_write_inventory admin_passwordless_sudo=false
+e2e_reset_target
+first_run
+succeeded "first run, sudo with a password"
+no_fail
+has_ok "sudo asks deploy for a password"
+assert_public_ssh_closed
+assert_tailnet_ssh_works deploy "$admin_key"
+e2e_tailnet_ssh deploy "$admin_key" sudo -n true 2>/dev/null && fail "sudo -n works: sudo does not ask for a password"
+harden target
+refused "a later run without the sudo password" "HARDEN_SUDO_PASSWORD"
+HARDEN_SUDO_PASSWORD="$ADMIN_PASSWORD" harden target
+succeeded "later run with the sudo password"
+grep -qF 'changed=0' <<<"$out" || { echo "$out"; fail "the later run with the sudo password changed something"; }
+HARDEN_SUDO_PASSWORD="wrong-$ADMIN_PASSWORD" harden target
+[ "$rc" -ne 0 ] || { echo "$out"; fail "a wrong sudo password: expected a non-zero exit"; }
+[ "$(timer_state)" != active ] || fail "a wrong sudo password armed the rollback timer"
+pass "admin_passwordless_sudo false: the first run uses the console password for sudo, sudo -n is refused, a later run needs HARDEN_SUDO_PASSWORD (changed=0 with it), a wrong one stops before the timer is armed"
+
+# 6. switching on a confirmed server: back to passwordless (the password is needed once more), then off again
+e2e_write_inventory
+HARDEN_SUDO_PASSWORD="$ADMIN_PASSWORD" harden target
+succeeded "switch to passwordless sudo"
+has_ok "sudo does not ask deploy for a password"
+e2e_tailnet_ssh deploy "$admin_key" sudo -n true || fail "sudo -n does not work after the switch to passwordless"
+harden target
+succeeded "later run with passwordless sudo, no password given"
+e2e_write_inventory admin_passwordless_sudo=false
+HARDEN_SUDO_PASSWORD="$ADMIN_PASSWORD" harden target
+succeeded "switch to sudo with a password"
+has_ok "sudo asks deploy for a password"
+e2e_tailnet_ssh deploy "$admin_key" sudo -n true 2>/dev/null && fail "sudo -n still works after the switch"
+pass "admin_passwordless_sudo switched on a confirmed server: to passwordless and back, each run confirmed"
+
 # leave a default server behind
 e2e_write_inventory
 e2e_reset_target
