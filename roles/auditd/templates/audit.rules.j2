@@ -16,8 +16,9 @@
 ## Privilege escalation
 -w /etc/sudoers -p wa -k scope
 -w /etc/sudoers.d/ -p wa -k scope
--w /usr/bin/sudo -p x -k priv_esc
--w /usr/bin/su -p x -k priv_esc
+{% for program in auditd_priv_esc_programs.results if program.stat.exists %}
+-w {{ program.stat.lnk_source if program.stat.islnk else program.item }} -p x -k priv_esc
+{% endfor %}
 
 ## SSH configuration
 -w /etc/ssh/sshd_config -p wa -k sshd

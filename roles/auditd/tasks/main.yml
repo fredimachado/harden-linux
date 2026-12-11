@@ -9,6 +9,17 @@
     update_cache: true
     cache_valid_time: 3600
 
+# A watch on a symlink fires on the link, not on the program run through it. Ubuntu 26.04 makes
+# /usr/bin/sudo a link (through /etc/alternatives) to sudo-rs, so the rules watch the real file.
+- name: Find the real sudo and su programs
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - /usr/bin/sudo
+    - /usr/bin/su
+  register: auditd_priv_esc_programs
+
 - name: Write the audit rules
   ansible.builtin.template:
     src: audit.rules.j2
