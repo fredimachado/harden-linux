@@ -133,6 +133,11 @@ slower, never wrong.
   rebuild it. Editing the `Dockerfile` or `apt-seed-packages.txt` rebuilds the seed.
 - Refresh it (new package versions upstream) with `E2E_TARGET_SEED_REFRESH=$(date +%F) bash tests/e2e/run.sh`.
   Any new value redoes the download for the bases the run uses.
+- The target installs the newest tailscale its repository has. Keep tsclient's image
+  (`docker-compose.yml`) at that version or newer: headscale v0.29.7 tells each node that every peer
+  has the viewer's own capability version, so a newer target turns on handshake features the older
+  client lacks and the tailnet carries no traffic (seen with a 1.106 target and a 1.104 client:
+  "client cannot open tcp/22" in `00-harness`).
 - A package a role installs that is missing from `apt-seed-packages.txt` is simply downloaded at run time.
   Add it when a role gets a new package. See what a run still downloads: `apt-get install` on the target
   prints `Need to get X MB/Y MB of archives` with X the part that is not cached.
