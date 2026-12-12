@@ -118,7 +118,7 @@ Everything here runs through the connection that will be the only way in afterwa
 4. SSH hardening: no root login, keys only, `AllowUsers` set to the admin. Validated with `sshd -t`, then a **fresh** connection is opened to prove new logins work. A session that survives the restart proves nothing.
 5. UFW: allow SSH and `tailnet_ports` on `tailscale0`, allow only `public_ports`, default deny incoming, and remove any legacy allow-all rule on `tailscale0` once the SSH rule is in place. Tailscale's own firewall rules are switched off (`tailscale set --netfilter-mode=off`). A fresh connection is opened again.
 6. IPv6 off and auditd (toggles, on by default); fail2ban and CrowdSec (toggles, off by default: they read only sshd's log, and public SSH is closed).
-7. Docker firewall rules (`DOCKER-USER`), so containers that publish ports later are not reachable from any interface except the tailnet.
+7. Docker firewall rules (`DOCKER-USER`), so containers that publish ports later are not reachable from outside the server except over the tailnet.
 
 ### Stage 3: verify and confirm
 
