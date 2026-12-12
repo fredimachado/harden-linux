@@ -32,7 +32,7 @@ You run one command on your own computer. The command starts a Docker container 
 
 - An admin user, `deploy`, with your SSH key and passwordless `sudo` (you can make sudo ask for a password instead, see step e). The user also has a console password, used only if everything else fails.
 - SSH accepts keys only, only for `deploy`, and root login is refused. The server is reachable over your tailnet (your private Tailscale network).
-- The firewall denies all incoming traffic except what arrives over Tailscale and the ports you listed in `public_ports` (for a web server, 80 and 443). Public SSH on port 22 is closed.
+- The firewall denies all incoming traffic except SSH and the ports you listed in `tailnet_ports` on `tailscale0`, and the ports you listed in `public_ports` (for a web server, 80 and 443). Public SSH on port 22 is closed.
 - Security updates install automatically, and so do new versions of Tailscale. The packages were upgraded once during the run. The server reboots itself at 04:30 on a day when an update needs it, unless you change the time or turn that off.
 - Kernel network hardening, persistent and size-limited system logs, and a synchronized clock.
 - Optional extras, on by default: IPv6 off, auditd (audit trail), and firewall rules that keep Docker-published ports off the public interface. fail2ban and CrowdSec are available and off by default. See [Optional hardening](../README.md#optional-hardening).
@@ -65,7 +65,7 @@ The tool moves you from the first door to the second. It closes the public door 
                public door: CLOSED
 ```
 
-**1. Validate.** The tool checks the values you put in the inventory (the file that describes your servers): that the public address is set, that the admin name is a valid user name and not `root`, that the public key is a full key line, and that each entry of `public_ports` looks like `443/tcp`. The server is not contacted. What can go wrong: a typo in the file. You are safe because nothing has happened to the server yet, and the message names the variable.
+**1. Validate.** The tool checks the values you put in the inventory (the file that describes your servers): that the public address is set, that the admin name is a valid user name and not `root`, that the public key is a full key line, and that each entry of `public_ports` and `tailnet_ports` looks like `443/tcp`. The server is not contacted. What can go wrong: a typo in the file. You are safe because nothing has happened to the server yet, and the message names the variable.
 
 **2. Stage 1: open the second door.** Still over the public address, the tool checks that the server runs a supported distribution, creates the admin user with your public key and passwordless `sudo`, sets the console password you typed, installs Tailscale from its official apt repository, and joins the tailnet with your auth key. It records the server's tailnet address on your machine and refuses a node whose Tailscale key expires (see [section 3](#3-what-you-must-do-yourself-the-tool-cannot)). Nothing at this stage locks anything: SSH, including root and password login, is exactly as open as when you started. What can go wrong: an unsupported distribution, a wrong password, a bad auth key, an expiring node key. You are safe because the public door is untouched; at worst you have an extra user and Tailscale installed.
 
@@ -76,7 +76,7 @@ The tool moves you from the first door to the second. It closes the public door 
 - First it re-checks things that must be true before anything is closed: the distribution, the node key expiry, and that the console (break-glass) account has a password.
 - Then it brings the OS to a baseline: it upgrades all packages (this can take a while), configures automatic security updates and kernel settings, makes sure the clock is synchronized, and checks AppArmor. The upgrade runs before the timer exists because it can outlast the timer's window, and it locks nothing.
 - Then it **arms the rollback timer** (next section).
-- Then it hardens SSH (keys only, no root, only `deploy`), checks the configuration with `sshd -t`, restarts sshd, and proves with a fresh login that logging in still works. Then it sets the firewall (deny incoming, allow everything arriving on the `tailscale0` interface, allow your `public_ports`), makes sure Tailscale has no firewall rules of its own beside it, and again proves a fresh login.
+- Then it hardens SSH (keys only, no root, only `deploy`), checks the configuration with `sshd -t`, restarts sshd, and proves with a fresh login that logging in still works. Then it sets the firewall (deny incoming, allow SSH and your `tailnet_ports` on `tailscale0`, allow your `public_ports`), makes sure Tailscale has no firewall rules of its own beside it, and again proves a fresh login.
 - Last come the optional hardening roles.
 
 What can go wrong: a failed check before the timer (nothing was locked, you fix the cause and rerun), or the connection is cut while SSH or the firewall is changing. You are safe because of the timer.
@@ -185,13 +185,13 @@ The `os_baseline` role always runs (unattended upgrades, ufw, kernel hardening, 
 | `auditd_enabled` | audit rules | your server's kernel does not support auditd; the README lists auditd on a real kernel as not verified |
 | `docker_lockdown_enabled` | keeps Docker-published ports off the public interface | see the note below |
 
-**Docker note.** With `docker_lockdown_enabled` on, new connections from the public interface to ports that Docker containers publish are dropped, even when that port is in `public_ports`. `public_ports` opens ports for services that run directly on the host. If you plan to publish container ports to the world, read [Optional hardening](../README.md#optional-hardening) first.
+**Docker note.** With `docker_lockdown_enabled` on, new connections from the public interface to ports that Docker containers publish are dropped, even when that port is in `public_ports`. `public_ports` opens ports for services that run directly on the host. Ports that Docker containers publish are not covered by `tailnet_ports` either, and stay reachable from the whole tailnet. If you plan to publish container ports to the world, read [Optional hardening](../README.md#optional-hardening) first.
 
 **Reboot note.** The server reboots itself at 04:30, in its own timezone (UTC on most images), on a day when an installed update needs a reboot. Your services go down for that minute. Set `os_baseline_auto_reboot_time` to another quoted time such as `"03:15"`, or to `""` to reboot only by hand. See [Updates and reboots](../README.md#updates-and-reboots).
 
 **fail2ban and CrowdSec note.** Both are off by default (`fail2ban_enabled`, `crowdsec_enabled`). They ban addresses that fail SSH logins, they read nothing but sshd's log, and they never ban the tailnet. Once public SSH is closed, every login arrives over the tailnet, so they would have nothing to do. Turn both on if you keep `22/tcp` in `public_ports`. Turn CrowdSec on if you want the Telegram or Discord alerts, which come with it.
 
-Off by default, for later: `tailscale_direct_connections` (also allow `41641/udp` so a peer can open a direct path to the server; without it Tailscale still works), `ssh_allow_tcp_forwarding` (set `true` for SSH port forwarding and remote editors), `os_baseline_timezone` (the server's timezone, for example `UTC`), and the CrowdSec Telegram and Discord alerts (they need `crowdsec_enabled: true`).
+Off by default, for later: `tailnet_ports` (open extra host ports on `tailscale0` besides SSH; ports published by Docker containers are not covered and stay reachable from the whole tailnet), `tailscale_direct_connections` (also allow `41641/udp` so a peer can open a direct path to the server; without it Tailscale still works), `ssh_allow_tcp_forwarding` (set `true` for SSH port forwarding and remote editors), `os_baseline_timezone` (the server's timezone, for example `UTC`), and the CrowdSec Telegram and Discord alerts (they need `crowdsec_enabled: true`).
 
 One setting is on by default and you may want to turn it off: `admin_passwordless_sudo`. With `admin_passwordless_sudo: false`, sudo asks the admin for its password (the console password you type on the first run). Someone who steals your SSH key then gets a shell but not root. In exchange, every later run of the launcher asks for that password too (or reads it from `HARDEN_SUDO_PASSWORD`). See [Sudo with a password](../README.md#sudo-with-a-password).
 
@@ -326,7 +326,7 @@ PLAY [Stage 3: verify and confirm]
 
 Task lines are shown as `TASK [role : task name]`. A few real task names per stage:
 
-- **Validate:** `Check public_address`, `Check admin_username`, `Check admin_ssh_public_key`, `Check public_ports`.
+- **Validate:** `Check public_address`, `Check admin_username`, `Check admin_ssh_public_key`, `Check public_ports and tailnet_ports`.
 - **Stage 1:** `Check the distribution is supported`, `Look for python3 on the server`, `Create the admin user`, `Install the admin's public key`, `Install the tailscale package`, `Run tailscale up`, `Wait for the tailnet IPv4 address`, `Record the tailnet address on this machine`, `Refuse a node key that expires`.
 - **Gate:** `Wait for SSH on the tailnet address`, `Log in as the admin with the key`.
 - **Stage 2:** `Check the break-glass account can log in on the console`, `Start the package upgrade`, `Poll the package upgrade`, `Wait for the system clock to synchronize`, `Start the rollback timer`, `Install the SSH hardening drop-in`, `Restart sshd when it runs another configuration than the one on disk`, `Enable the firewall`, `Keep Tailscale's own rules out of the firewall`, `Disable IPv6 in the kernel`, `Install auditd`, `Manage the DOCKER-USER block in after.rules`.
@@ -355,7 +355,8 @@ changed: [web1]
 ```
 OK    ufw is active
 OK    ufw denies incoming by default
-OK    ufw allows everything in on tailscale0
+INFO  ports allowed on tailscale0: [22/tcp]
+OK    the ports allowed on tailscale0 are exactly [22/tcp]
 OK    Tailscale leaves the firewall to ufw
 INFO  publicly allowed ports: [443/tcp 80/tcp]
 OK    the publicly allowed ports are exactly [443/tcp 80/tcp]
@@ -445,7 +446,8 @@ On the server:
 | `/var/lib/harden-linux/lockdown-confirmed` | timestamp, written when stage 3 first confirms the lockdown |
 | `/var/lib/harden-linux/rolled-back` | timestamp of the last automatic rollback; removed when a run confirms |
 | `/var/lib/harden-linux/tailnet-ipv4` | the server's tailnet address |
-| `/var/lib/harden-linux/public-ports` | the ports the firewall allowed on the last run |
+| `/var/lib/harden-linux/public-ports` | the public ports the firewall allowed on the last run |
+| `/var/lib/harden-linux/tailnet-ports` | the ports the firewall allowed on `tailscale0` on the last run |
 | `/etc/ssh/sshd_config.d/00-harden-linux-hardening.conf` | the SSH hardening drop-in |
 
 The whole table, including the snapshot folder, is in [Checking the server](../README.md#checking-the-server).
@@ -611,7 +613,7 @@ If the account has no console password, you cannot log in on the console. Use th
 ## 6. Everyday use after hardening
 
 - **Rerun.** `./harden.sh web1` (or just `./harden.sh` while there is one host) re-applies everything and fixes drift. It needs no credentials. See [Re-running and changing things](../README.md#re-running-and-changing-things).
-- **Change ports.** Edit `public_ports` and run again (step i). New ports open, removed ones close. The list the server last applied is in `/var/lib/harden-linux/public-ports`.
+- **Change ports.** Edit `public_ports` or `tailnet_ports` and run again (step i). New ports open, removed ones close. The lists the server last applied are in `/var/lib/harden-linux/public-ports` and `/var/lib/harden-linux/tailnet-ports`.
 - **Add another server.** Add another entry under `hosts:` in `inventory/hosts.yml`, with its own `public_address`, `admin_username`, `admin_ssh_public_key` and `public_ports`. The entry's name becomes its tailnet hostname. Create a new auth key (a single-use key is already used up) and run `./harden.sh web2`; on a terminal the launcher asks how to log in, or add `--password` or `--key`. With two hosts in the inventory the name is required. A run handles one host at a time.
 - **Keep `.state/`.** It holds the tailnet addresses and the host keys. Without it, pass `--tailnet-address` every time.
 - **Alerts.** The Telegram and Discord alerts are off by default, and they need `crowdsec_enabled: true`. With one on, CrowdSec reports its bans there, and once a day the server runs its own checks and reports a failing check or a pending reboot there too (see [The daily check](../README.md#the-daily-check)). If you switch one on, its tokens go in `secrets.yml` at the repository root (git-ignored), which you can copy from `secrets.yml.example` and encrypt with ansible-vault. See [Secrets](../README.md#secrets).

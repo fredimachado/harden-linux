@@ -11,10 +11,10 @@ The server has two doors. The public door is SSH on the server's public address,
 1. **Validate.** Checks the inventory values. The server is not contacted.
 2. **Stage 1, public door open.** Creates the admin user (sudo group, passwordless sudo unless you turn it off, your public key), installs Tailscale and joins the tailnet. Refuses a node key that expires. Public SSH, including password login, is still fully open at the end of this stage.
 3. **Gate.** From your machine, opens a new key-only SSH login as the admin over the tailnet. If that fails, the run stops with the public door untouched.
-4. **Stage 2, lockdown over the tailnet.** Re-checks the key expiry and the break-glass password. Then upgrades packages, before the timer is armed, because the upgrade can outlast the rollback window and locks nothing. Then arms a rollback timer (15 minutes by default; later runs on a confirmed server arm it too), hardens SSH (keys only, no root, admin only) and sets the firewall: deny incoming by default, allow everything arriving on `tailscale0`, allow `public_ports`. Tailscale's own firewall rules are off, so ufw alone decides what gets in. Optional hardening follows.
+4. **Stage 2, lockdown over the tailnet.** Re-checks the key expiry and the break-glass password. Then upgrades packages, before the timer is armed, because the upgrade can outlast the rollback window and locks nothing. Then arms a rollback timer (15 minutes by default; later runs on a confirmed server arm it too), hardens SSH (keys only, no root, admin only) and sets the firewall: deny incoming by default, allow SSH and `tailnet_ports` on `tailscale0`, allow `public_ports`. Tailscale's own firewall rules are off, so ufw alone decides what gets in. Optional hardening follows.
 5. **Stage 3, verify and confirm.** Runs checks on the server, then checks from your machine that public SSH no longer answers and that the tailnet login still works. If everything passes, the rollback timer is cancelled and a `lockdown-confirmed` marker is written. If the run stops before that, the timer rolls the server back: to the stage 1 state on a server that was never confirmed, to the last confirmed lockdown on one that was.
 
-At the end, SSH accepts keys only, over the tailnet. Public traffic reaches only the ports in `public_ports` (and `41641/udp` when `tailscale_direct_connections` is on). The admin account has passwordless sudo (or, with `admin_passwordless_sudo: false`, sudo that asks for its password) and, if you set one, a console password for break-glass.
+At the end, SSH accepts keys only, over the tailnet. Tailnet traffic to the host reaches only SSH and the ports in `tailnet_ports`. Public traffic reaches only the ports in `public_ports` (and `41641/udp` when `tailscale_direct_connections` is on). The admin account has passwordless sudo (or, with `admin_passwordless_sudo: false`, sudo that asks for its password) and, if you set one, a console password for break-glass.
 
 ## Requirements
 
@@ -232,6 +232,7 @@ Set these in the host entry of `inventory/hosts.yml`. Any variable in `group_var
 | `admin_username` | none, required | The admin account. Lowercase letters, digits, `_` and `-`, not `root`. |
 | `admin_ssh_public_key` | none, required | The full public key line of the admin key. |
 | `public_ports` | `[]` | Ports open to the public internet after the lockdown, for example `["80/tcp", "443/tcp"]`. Empty means nothing is public. An entry can be open to one source only, see [Ports open to some sources only](#ports-open-to-some-sources-only). |
+| `tailnet_ports` | `[]` | Host ports open on `tailscale0` besides SSH (`22/tcp`, always allowed), for example `["9100/tcp", "9101/tcp from 100.64.0.99"]`. Empty means SSH only. Uses the same form as `public_ports`, see [Ports open to some sources only](#ports-open-to-some-sources-only). Ports that Docker containers publish are not covered by `tailnet_ports` and stay reachable from the whole tailnet. |
 | `tailscale_direct_connections` | `false` | Also allow `41641/udp` from anywhere, so a peer can open a direct path to the server. With `false` nothing is open for Tailscale. A direct path still forms when the server's own outgoing packets open it, and Tailscale's relays carry the traffic when it does not. |
 | `tailscale_allow_key_expiry` | `false` | Accept a node key that expires. See [Tailscale auth key](#tailscale-auth-key). |
 | `tailscale_login_server` | `""` | Headscale control server URL. Empty means Tailscale's service. |
@@ -248,7 +249,7 @@ Putting `22/tcp` in `public_ports`, with or without a source, keeps public SSH o
 
 ### Ports open to some sources only
 
-An entry of `public_ports` can end in `from` and a source. The port is then open to that source and to nobody else on the public internet.
+An entry of `public_ports` or `tailnet_ports` can end in `from` and a source. The port is then open to that source and to nobody else on that side.
 
 ```yaml
       public_ports:
@@ -260,7 +261,7 @@ An entry of `public_ports` can end in `from` and a source. The port is then open
 - The source is one IPv4 address, or an IPv4 network written as its first address and a prefix (`203.0.113.0/24`, not `203.0.113.5/24`). IPv6 sources are not supported.
 - For several sources, write one entry for each.
 - The usual case is a web server behind a proxy or CDN. List the provider's published ranges, and the server answers on that port only when the request comes through the provider. Cloudflare publishes its ranges at `https://www.cloudflare.com/ips-v4`.
-- The playbook does not fetch or refresh such a list. When the provider changes its ranges, edit `public_ports` and run again.
+- The playbook does not fetch or refresh such a list. When the provider changes its ranges, edit `public_ports` (or `tailnet_ports`) and run again.
 
 ### Optional hardening
 
@@ -285,7 +286,7 @@ The `os_baseline` role always runs. It installs unattended-upgrades and ufw, ena
 
 fail2ban and CrowdSec are off by default. Both read sshd's log and nothing else, and both are told never to ban the tailnet. With public SSH closed, the only logins sshd sees come over the tailnet, so neither has anything to act on. Turn them on when you keep `22/tcp` in `public_ports`. CrowdSec is also what the Telegram and Discord alerts come with; a channel switched on without `crowdsec_enabled: true` is refused before the server is contacted.
 
-With `docker_lockdown_enabled` (on by default), new connections from the public interface to ports that containers publish are dropped, even when that port is listed in `public_ports`. `public_ports` opens ports for services that run on the host itself. `verify` checks that the rules exist; they have not been tested against live container traffic (see [Not verified](#not-verified)).
+With `docker_lockdown_enabled` (on by default), new connections from the public interface to ports that containers publish are dropped, even when that port is listed in `public_ports`. `public_ports` opens ports for services that run on the host itself. Ports that Docker containers publish are not covered by `tailnet_ports` either, and stay reachable from the whole tailnet. `verify` checks that the rules exist; they have not been tested against live container traffic (see [Not verified](#not-verified)).
 
 ## Secrets
 
@@ -330,11 +331,11 @@ Every run that reaches stage 2 arms a transient systemd timer named `harden-linu
 - removes the SSH hardening drop-in and restarts sshd,
 - writes the time to `/var/lib/harden-linux/rolled-back`.
 
-**A server that was already confirmed** (`/var/lib/harden-linux/lockdown-confirmed` exists) is not opened. When the run arms the timer it first saves a snapshot of the lockdown in `/var/lib/harden-linux/rollback-snapshot`: the SSH drop-in (or its absence), `/etc/ufw` and `/etc/default/ufw` (the rules, `after.rules` with the `DOCKER-USER` block, the IPv6 setting), and the `public-ports` list. If the timer fires, the rollback script:
+**A server that was already confirmed** (`/var/lib/harden-linux/lockdown-confirmed` exists) is not opened. When the run arms the timer it first saves a snapshot of the lockdown in `/var/lib/harden-linux/rollback-snapshot`: the SSH drop-in (or its absence), `/etc/ufw` and `/etc/default/ufw` (the rules, `after.rules` with the `DOCKER-USER` block, the IPv6 setting), and the `public-ports` and `tailnet-ports` lists. If the timer fires, the rollback script:
 
 - puts the saved SSH drop-in back and restarts sshd,
 - puts the saved `/etc/ufw` and `/etc/default/ufw` back, so rules the run added are gone, and runs `ufw reload`. The firewall is never disabled,
-- puts the saved `public-ports` back,
+- puts the saved `public-ports` and `tailnet-ports` back (or removes either file if the snapshot did not have it),
 - deletes the snapshot and writes the time to `/var/lib/harden-linux/rolled-back`.
 
 `lockdown-confirmed` stays, the public door stays closed, and the tailnet login that the gate proved at the start of the run keeps working. If a run is cut off before it confirms and the next run starts before the timer fires, the next run keeps the original snapshot, the last state that was actually confirmed, instead of saving the half-changed one.
@@ -359,7 +360,8 @@ It prints an OK or FAIL line for each check, and exits non-zero if any check fai
 | `/var/lib/harden-linux/rolled-back` | Timestamp of the last automatic rollback. Removed when a run confirms. |
 | `/var/lib/harden-linux/rollback-snapshot/` | The confirmed SSH drop-in and firewall, saved while a run on a confirmed server is unconfirmed. Used by that run's rollback, removed when it confirms or rolls back. |
 | `/var/lib/harden-linux/tailnet-ipv4` | The server's tailnet address. |
-| `/var/lib/harden-linux/public-ports` | The ports the firewall allowed on the last run. |
+| `/var/lib/harden-linux/public-ports` | The public ports the firewall allowed on the last run. |
+| `/var/lib/harden-linux/tailnet-ports` | The ports the firewall allowed on `tailscale0` on the last run. |
 | `/etc/ssh/sshd_config.d/00-harden-linux-hardening.conf` | The SSH hardening drop-in. |
 
 ### The daily check
@@ -418,8 +420,9 @@ Do not start a run close to the automatic reboot time. The rollback timer does n
 ## Re-running and changing things
 
 - Running the launcher again is idempotent: it converges on the same state. The test harness checks that a second run changes nothing.
-- A later run is protected by the rollback timer like the first one. If you change `public_ports` or the SSH drop-in and the run does not confirm, the server returns to the lockdown it had before the run. See [The rollback timer](#the-rollback-timer).
-- Changing `public_ports` and running again reconciles the firewall. Ports that are added are opened, and ports that are no longer listed are closed. The list is kept in `/var/lib/harden-linux/public-ports`.
+- A later run is protected by the rollback timer like the first one. If you change `public_ports`, `tailnet_ports` or the SSH drop-in and the run does not confirm, the server returns to the lockdown it had before the run. See [The rollback timer](#the-rollback-timer).
+- Changing `public_ports` or `tailnet_ports` and running again reconciles the firewall. Ports that are added are opened, and ports that are no longer listed are closed. The lists are kept in `/var/lib/harden-linux/public-ports` and `/var/lib/harden-linux/tailnet-ports`.
+- Previously the firewall admitted everything arriving on `tailscale0`. Now it admits only SSH (`22/tcp`) and `tailnet_ports`. On a server hardened before this change, list any host service you reach over the tailnet in `tailnet_ports` before the next run, or it stops answering. SSH stays open during the migration. Ports that Docker containers publish are not covered by `tailnet_ports` and stay reachable from the whole tailnet.
 - Turning a role off, for example `auditd_enabled: false`, skips it on later runs. It does not uninstall or stop it, and `verify` no longer checks it.
 - fail2ban and CrowdSec used to be on by default. A server hardened then still runs both, and later runs leave them alone. To keep them, set `fail2ban_enabled: true` and `crowdsec_enabled: true` for the host. To remove them, run `sudo apt purge fail2ban crowdsec crowdsec-firewall-bouncer-iptables` on the server.
 - Join settings such as `tailscale_login_server` take effect only when the node joins. See [Tailscale auth key](#tailscale-auth-key).
