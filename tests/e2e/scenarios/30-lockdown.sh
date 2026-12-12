@@ -95,6 +95,7 @@ e2e_reset_target
 cloud_init_before="$(e2e_target sha256sum "$CLOUD_INIT")"
 e2e_target_listen 443
 e2e_target_listen 8080
+e2e_target_listen 9100
 first_run
 succeeded "main path"
 grep -qF 'FAIL' <<<"$out" && { echo "$out"; fail "a verify check failed"; }
@@ -109,10 +110,12 @@ on_target -e "$STATE/lockdown-confirmed" || fail "no lockdown-confirmed marker"
 [ "$(timer_state)" != active ] || fail "the rollback timer is still active"
 assert_public_port_open 443
 assert_public_port_closed 8080
+assert_tailnet_port_closed 9100
 [ "$(e2e_target sha256sum "$CLOUD_INIT")" = "$cloud_init_before" ] || fail "cloud-init's sshd drop-in was modified"
+grep -qF 'OK    the ports allowed on tailscale0 are exactly [22/tcp]' <<<"$out" || { echo "$out"; fail "verify did not check the ports allowed on tailscale0"; }
 grep -qF 'OK    Tailscale leaves the firewall to ufw' <<<"$out" || { echo "$out"; fail "verify did not look for Tailscale's own firewall rules"; }
 [ -z "$(tailscale_rules)" ] || fail "Tailscale's own rules are in the firewall: $(tailscale_rules)"
-pass "fresh server: public 22 closed, tailnet ssh as deploy only, 443 open and 8080 not, ufw the only firewall, confirmed, timer gone"
+pass "fresh server: public 22 closed, tailnet ssh as deploy only, 443 open and 8080 not, tailnet 9100 closed, ufw the only firewall, confirmed, timer gone"
 
 # 2. a second run changes nothing
 harden target
@@ -151,6 +154,52 @@ grep -qF 'OK    Tailscale leaves the firewall to ufw' <<<"$out" || { echo "$out"
 assert_locked
 pass "Tailscale's own firewall rules (first in INPUT, 41641/udp open to all): verify fails on them, one run removes them, tailnet ssh works"
 
+# 2c. a server hardened before tailnet_ports existed: ufw has only the old "Anywhere on tailscale0"
+# rule, no per-port rules on tailscale0, and no tailnet-ports state file. verify fails on the old
+# rule, an unconfirmed migration rolls back cleanly (and drops the new state file), and a confirmed
+# migration removes the old rule without ever leaving tailscale0 without 22/tcp.
+e2e_target ufw allow in on tailscale0 comment harden-linux-tailnet >/dev/null
+e2e_target ufw delete allow in on tailscale0 to any port 22 proto tcp >/dev/null
+e2e_target rm -f "$STATE/tailnet-ports"
+ufw_fixture="$(ufw_rules)"
+tailnet_to="$(sed -e 's/ (v6)//g' <<<"$ufw_fixture" | awk '/on tailscale0 +ALLOW/ { sub(/ +ALLOW.*/, ""); gsub(/ +/, " "); print }' | sort -u)"
+[ "$tailnet_to" = "Anywhere on tailscale0" ] ||
+  { echo "$ufw_fixture"; fail "the simulated state is not real: tailscale0 ALLOW rules are '$tailnet_to'"; }
+on_target ! -e "$STATE/tailnet-ports" || fail "the simulated state is not real: tailnet-ports still exists"
+assert_tailnet_ssh_works deploy "$admin_key"
+assert_tailnet_port_open 9100
+verify_out="$(e2e_target /usr/local/sbin/harden-linux-verify 2>&1)" && fail "verify passes with the old Anywhere on tailscale0 rule"
+grep -qxF 'FAIL  the ports allowed on tailscale0 are exactly [22/tcp]' <<<"$verify_out" ||
+  fail "verify does not name the tailscale0 ports check: $verify_out"
+[ "$(grep -c '^FAIL' <<<"$verify_out")" = 1 ] || fail "verify fails more than the one check: $verify_out"
+e2e_write_inventory 'public_ports=["443/tcp"]' rollback_timer_delay=120s
+harden target -- --skip-tags stage3
+succeeded "unconfirmed tailnet_ports migration"
+assert_not_rolled_back "checking the migrated state"
+[ "$(timer_state)" = active ] || fail "no rollback timer is armed during unconfirmed migration"
+migrated_ufw="$(ufw_rules)"
+grep -Eq '^22/tcp on tailscale0 +ALLOW' <<<"$migrated_ufw" || { echo "$migrated_ufw"; fail "22/tcp on tailscale0 is missing during migration"; }
+! grep -qF 'Anywhere on tailscale0' <<<"$migrated_ufw" || { echo "$migrated_ufw"; fail "Anywhere on tailscale0 is still present during migration"; }
+assert_not_rolled_back "the checks of the migrated state finished"
+wait_for_rollback 200
+[ "$(ufw_rules)" = "$ufw_fixture" ] || fail "ufw status after migration rollback is not the fixture's"
+on_target ! -e "$STATE/tailnet-ports" || fail "tailnet-ports survived rollback when the snapshot had none"
+assert_tailnet_ssh_works deploy "$admin_key"
+assert_public_ssh_closed
+e2e_write_inventory 'public_ports=["443/tcp"]'
+harden target
+succeeded "confirmed tailnet_ports migration"
+grep -qF 'changed=4' <<<"$out" || { echo "$out"; fail "expected exact change count on migration"; }
+migrated_ufw="$(ufw_rules)"
+! grep -qF 'Anywhere on tailscale0' <<<"$migrated_ufw" || { echo "$migrated_ufw"; fail "Anywhere on tailscale0 is still present after migration"; }
+[ "$(e2e_target cat "$STATE/tailnet-ports")" = "22/tcp" ] || fail "tailnet-ports is not '22/tcp': $(e2e_target cat "$STATE/tailnet-ports")"
+assert_tailnet_port_closed 9100
+assert_locked
+harden target
+succeeded "rerun after tailnet_ports migration"
+grep -qF 'changed=0' <<<"$out" || { echo "$out"; fail "rerun after migration changed something"; }
+pass "upgrade from Anywhere on tailscale0: verify fails, unconfirmed migration rolls back cleanly (no stale state file), confirmed migration closes 9100 and keeps tailnet ssh, rerun changed=0"
+
 # 3. dropping a public port closes it
 e2e_write_inventory 'public_ports=[]'
 harden target
@@ -181,10 +230,11 @@ harden target
 succeeded "confirmed server, 443 only"
 assert_public_port_open 443
 assert_public_port_closed 8080
+assert_tailnet_port_closed 9100
 ufw_before="$(ufw_rules)"
 files_before="$(ufw_files)"
 dropin_before="$(e2e_target sha256sum "$DROPIN")"
-e2e_write_inventory 'public_ports=["443/tcp","8080/tcp"]' ssh_allow_tcp_forwarding=true rollback_timer_delay=120s
+e2e_write_inventory 'public_ports=["443/tcp","8080/tcp"]' 'tailnet_ports=["9100/tcp"]' ssh_allow_tcp_forwarding=true rollback_timer_delay=120s
 harden target -- --skip-tags stage3
 succeeded "later run, not confirmed"
 assert_not_rolled_back "looking at the changed state"
@@ -192,6 +242,7 @@ assert_not_rolled_back "looking at the changed state"
 on_target -e "$SNAP/complete" || fail "no complete rollback snapshot while the timer is armed"
 assert_public_port_open 8080
 assert_public_port_open 443
+assert_tailnet_port_open 9100
 assert_public_ssh_closed
 sshd_conf="$(e2e_target sshd -T)" # captured first, see the note at e2e_target in lib.sh
 grep -qx 'allowtcpforwarding yes' <<<"$sshd_conf" || fail "the changed drop-in is not in force"
@@ -206,6 +257,7 @@ ufw_rules | sed 's/^/      /'
 echo "  --- state dir after the rollback: $(e2e_target ls "$STATE" | tr '\n' ' ')"
 assert_public_port_closed 8080
 assert_public_port_open 443
+assert_tailnet_port_closed 9100
 assert_public_ssh_closed
 pw_out="$(e2e_tailnet_ssh_password root "$E2E_ROOT_PASSWORD" true 2>&1)" && fail "root/password over the tailnet works after the rollback"
 grep -qF 'Permission denied' <<<"$pw_out" || fail "root login was not refused: $pw_out"
@@ -219,7 +271,8 @@ on_target ! -e "$SNAP" || fail "the snapshot is still there after the rollback"
 [ "$(ufw_files)" = "$files_before" ] || fail "/etc/ufw is not the confirmed one"
 [ "$(e2e_target sha256sum "$DROPIN")" = "$dropin_before" ] || fail "the sshd drop-in is not the confirmed one"
 [ "$(e2e_target cat "$STATE/public-ports")" = "443/tcp" ] || fail "public-ports is not the confirmed one"
-pass "later run not confirmed: rolled back to the confirmed lockdown (8080 closed, 443 open, 22 closed, forwarding off, still confirmed)"
+[ "$(e2e_target cat "$STATE/tailnet-ports")" = "22/tcp" ] || fail "tailnet-ports is not the confirmed one"
+pass "later run not confirmed: rolled back to the confirmed lockdown (8080 closed, 443 open, tailnet 9100 closed, 22 closed, forwarding off, still confirmed)"
 
 # 3d. the run after that rollback
 e2e_write_inventory 'public_ports=["443/tcp"]'
@@ -355,7 +408,8 @@ succeeded "key mode as ubuntu"
 assert_locked
 pass "--key as a non-root user: locked, tailnet ssh works"
 
-# 9. a declared 22/tcp stays open, but root and passwords are refused on it
+# 9. a declared 22/tcp stays open, but root and passwords are refused on it; removing it again
+# leaves 22/tcp on tailscale0 intact
 e2e_write_inventory bootstrap_user=ubuntu 'public_ports=["22/tcp"]'
 harden target
 succeeded "public 22 declared"
@@ -363,6 +417,15 @@ assert_public_port_open 22
 assert_public_ssh_password_refused
 assert_tailnet_ssh_works deploy "$admin_key"
 pass "22/tcp declared public: the port answers, root/password is refused"
+e2e_write_inventory bootstrap_user=ubuntu 'public_ports=[]'
+harden target
+succeeded "public 22 removed again"
+rules_after="$(ufw_rules)"
+grep -Eq '^22/tcp on tailscale0 +ALLOW' <<<"$rules_after" || { echo "$rules_after"; fail "removing public 22/tcp removed 22/tcp on tailscale0"; }
+! grep -Eq '^22/tcp +ALLOW' <<<"$rules_after" || { echo "$rules_after"; fail "public 22/tcp rule was not removed"; }
+assert_public_ssh_closed
+assert_tailnet_ssh_works deploy "$admin_key"
+pass "22/tcp removed from public_ports: public 22 closed, 22/tcp on tailscale0 intact, tailnet ssh works"
 
 # leave a default server behind
 e2e_write_inventory

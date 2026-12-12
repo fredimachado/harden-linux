@@ -614,6 +614,23 @@ assert_public_port_closed() {
   esac
 }
 
+# From the client, to the target's tailnet address.
+assert_tailnet_port_open() {
+  local ip
+  ip="$(e2e_target_tailnet_ip)" || fail "target is not on the tailnet"
+  e2e_client_can_connect "$ip" "$1" 5 || fail "tailnet port $1 does not accept connections"
+}
+assert_tailnet_port_closed() {
+  local ip rc=0
+  ip="$(e2e_target_tailnet_ip)" || fail "target is not on the tailnet"
+  e2e_client_can_connect "$ip" "$1" 5 || rc=$?
+  case "$rc" in
+    3) return 0 ;;
+    0) fail "tailnet port $1 accepts connections" ;;
+    *) fail "closed-port probe itself failed (exit $rc)" ;;
+  esac
+}
+
 # Root with the password, on the public address, must be turned away (the port itself may be open).
 assert_public_ssh_password_refused() {
   local out

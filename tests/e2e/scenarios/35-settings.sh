@@ -26,21 +26,24 @@ e2e_reset_target
 # 1. values that cannot be right are refused on the control machine, before the server is contacted
 for bad in "os_baseline_timezone=Lisbon time" "os_baseline_auto_reboot_time=25:00" 'os_baseline_auto_update_origins=["Tailscale"]' \
   'os_baseline_auto_update_origins=["origin=X\"; Evil \"1"]' crowdsec_telegram_enabled=true \
-  'public_ports=["443/tcp from 10.0.0.5/24"]' 'public_ports=["443/tcp from 10.0.0.256"]' 'public_ports=["443/tcp from 2001:db8::/32"]'; do
+  'public_ports=["443/tcp from 10.0.0.5/24"]' 'public_ports=["443/tcp from 10.0.0.256"]' 'public_ports=["443/tcp from 2001:db8::/32"]' \
+  'tailnet_ports=["9100"]' 'tailnet_ports=["9100/tcp from 10.0.0.5/24"]'; do
   e2e_write_inventory "$bad"
   first_run
   refused "$bad" "${bad%%=*}"
   assert_public_ssh_password_works
   e2e_target getent passwd deploy >/dev/null && fail "$bad: the admin user exists, the server was touched"
 done
-pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, update origins that are not patterns, an alert channel without CrowdSec (crowdsec_enabled is false here), sources that are not an IPv4 address or network"
+pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, update origins that are not patterns, an alert channel without CrowdSec (crowdsec_enabled is false here), sources and tailnet_ports entries that are not valid"
 
 # 2. everything set
-# Three ports: one open to the control machine's public address, one to another address, one to everyone.
+# Three public ports (one to the control machine's public address, one to another address, one to
+# everyone) and two tailnet ports (one to the whole tailnet, one to another tailnet address).
 # 03:15 and the Docker origin are not the defaults (04:30; Tailscale and CrowdSec).
 SET=(os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_time=03:15 'os_baseline_auto_update_origins=["origin=Tailscale", "origin=Docker"]')
-e2e_write_inventory "${SET[@]}" "public_ports=[\"443/tcp from $CLIENT_PUBLIC_IP\", \"8081/tcp from $ELSEWHERE/32\", \"8082/tcp\"]"
-for port in 443 8081 8082; do e2e_target_listen "$port"; done
+e2e_write_inventory "${SET[@]}" "public_ports=[\"443/tcp from $CLIENT_PUBLIC_IP\", \"8081/tcp from $ELSEWHERE/32\", \"8082/tcp\"]" \
+  'tailnet_ports=["9100/tcp", "9101/tcp from 100.64.0.99"]'
+for port in 443 8081 8082 9100 9101; do e2e_target_listen "$port"; done
 first_run
 succeeded "settings set"
 no_fail
@@ -57,10 +60,14 @@ grep -qF -- '-security' <<<"$allowed" && grep -qF 'origin=Tailscale, origin=Dock
 assert_public_ssh_closed
 assert_tailnet_ssh_works deploy "$admin_key"
 has_ok "the publicly allowed ports are exactly [443/tcp from $CLIENT_PUBLIC_IP 8081/tcp from $ELSEWHERE 8082/tcp]"
+has_ok "the ports allowed on tailscale0 are exactly [22/tcp 9100/tcp 9101/tcp from 100.64.0.99]"
 assert_public_port_open 443
 assert_public_port_closed 8081
 assert_public_port_open 8082
-pass "settings set: the timezone is Europe/Lisbon, unattended-upgrades reboots at 03:15 and installs from the origins set, no warning; 443 open to its source, 8081 closed to another, 8082 open"
+assert_tailnet_port_open 9100
+assert_tailnet_port_closed 9101
+assert_public_port_closed 9100
+pass "settings set: the timezone is Europe/Lisbon, unattended-upgrades reboots at 03:15 and installs from the origins set, no warning; 443 open to its source, 8081 closed to another, 8082 open; tailnet 9100 open (public closed), 9101 closed to another address"
 
 # 3. a second run changes nothing; a pending reboot is reported and fails nothing
 e2e_target sh -c 'touch /var/run/reboot-required && printf "linux-image-e2e
@@ -91,11 +98,15 @@ grep -qx 'Unattended-Upgrade::Automatic-Reboot "false";' <<<"$uu_conf" || fail "
 rules="$(e2e_target ufw status)"
 ! grep -qF "$CLIENT_PUBLIC_IP" <<<"$rules" || { echo "$rules"; fail "the rule of the removed source is still there"; }
 ! grep -qE '808[12]' <<<"$rules" || { echo "$rules"; fail "the rule of a removed port is still there"; }
+! grep -qE '910[01]' <<<"$rules" || { echo "$rules"; fail "the rule of a removed tailnet port is still there"; }
+has_ok "the ports allowed on tailscale0 are exactly [22/tcp]"
 assert_public_port_closed 443
 assert_public_port_closed 8082
+assert_tailnet_port_closed 9100
+assert_tailnet_port_closed 9101
 assert_public_ssh_closed
 assert_tailnet_ssh_works deploy "$admin_key"
-pass "sources changed: 443 is closed to the old source, the removed ports are closed; no automatic reboot and no extra update origin with empty values"
+pass "sources changed: 443 is closed to the old source, the removed public and tailnet ports are closed; no automatic reboot and no extra update origin with empty values"
 
 # 5. admin_passwordless_sudo: false. sudo asks deploy for its password, the console password: a first
 # run uses the one it was given, a later run needs HARDEN_SUDO_PASSWORD (no terminal here).
