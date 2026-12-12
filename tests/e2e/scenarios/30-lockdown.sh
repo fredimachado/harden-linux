@@ -339,6 +339,36 @@ e2e_write_inventory 'public_ports=[]'
 harden target
 succeeded "run after the double rollback"
 
+# 3g. the rollback cannot unpack the saved /etc/ufw (the snapshot's ufw.tar is no archive any more), so
+# the rules of the unconfirmed run stay in force. The two lists must then stay as that run wrote them:
+# they tell the next run which rules to remove. Put back from the snapshot, they would no longer name
+# the ports that are still open, and nothing would close them.
+e2e_write_inventory 'public_ports=["8080/tcp"]' 'tailnet_ports=["9100/tcp"]' rollback_timer_delay=120s
+harden target -- --skip-tags stage3
+succeeded "unconfirmed run whose snapshot is then broken"
+assert_not_rolled_back "breaking the snapshot"
+on_target -e "$SNAP/complete" || fail "no complete rollback snapshot while the timer is armed"
+e2e_target sh -c "echo 'not a tar archive' >$SNAP/ufw.tar"
+ufw_unconfirmed="$(ufw_rules)"
+assert_public_port_open 8080
+assert_tailnet_port_open 9100
+assert_not_rolled_back "the snapshot was broken"
+wait_for_rollback 200
+[ "$(ufw_rules)" = "$ufw_unconfirmed" ] || fail "the simulated failure is not real: the rollback changed the ufw rules"
+listed="$(e2e_target cat "$STATE/public-ports" | tr '\n' ' ')"
+[ "$listed" = "8080/tcp " ] || fail "public-ports does not list the port the rules still open: '$listed'"
+listed="$(e2e_target cat "$STATE/tailnet-ports" | tr '\n' ' ')"
+[ "$listed" = "22/tcp 9100/tcp " ] || fail "tailnet-ports does not list the port the rules still open: '$listed'"
+on_target ! -e "$SNAP" || fail "the snapshot is still there after the rollback"
+e2e_write_inventory 'public_ports=[]'
+harden target
+succeeded "run after a rollback that could not restore /etc/ufw"
+assert_public_port_closed 8080
+assert_tailnet_port_closed 9100
+on_target ! -e "$STATE/rolled-back" || fail "stale rolled-back marker"
+assert_locked
+pass "rollback that cannot unpack the saved /etc/ufw: public-ports and tailnet-ports still list what the rules open, and the next run closes 8080 and tailnet 9100"
+
 # 4. never confirmed: the timer puts the stage 1 state back, and a later run locks again
 e2e_write_inventory rollback_timer_delay=60s # stage 2 itself takes ~25 s after arming; the checks below need the rest
 e2e_reset_target
@@ -352,6 +382,25 @@ assert_stage1_state
 [ "$(timer_state)" != active ] || fail "the timer is still active after it fired"
 on_target ! -e "$STATE/lockdown-confirmed" || fail "lockdown-confirmed exists after a rollback"
 pass "unconfirmed lockdown: rolled back after the delay, stage 1 state restored"
+
+# 4b. a list of the ports allowed on the last run is there and cannot be read (a directory in its
+# place): the run stops at the read of that list and reconciles nothing on that list's side. Taken for
+# "no list", it would keep the rule of every entry that was removed since. The list here is
+# tailnet-ports, which the role reads first, before either side has changed anything, so the firewall's
+# files must be as they were. With public-ports the run would stop after the tailnet side was
+# reconciled. The rollback above left the lists of the unconfirmed run.
+e2e_target sh -ec "mv $STATE/tailnet-ports /root/tailnet-ports.aside && mkdir $STATE/tailnet-ports"
+files_before="$(ufw_files)"
+e2e_write_inventory 'tailnet_ports=["9100/tcp"]'
+harden target
+refused "a list of allowed ports that cannot be read" "$STATE/tailnet-ports"
+stopped_at="$(awk '/^TASK \[/ { task = $0 } /^fatal: / { print task; exit }' <<<"$out")"
+grep -qF 'Read the tailnet ports allowed on the last run' <<<"$stopped_at" ||
+  { echo "$out"; fail "the run did not stop at the read of the list, but at: $stopped_at"; }
+[ "$(ufw_files)" = "$files_before" ] || fail "the run changed the firewall's files although it could not read the list"
+e2e_target sh -ec "rmdir $STATE/tailnet-ports && mv /root/tailnet-ports.aside $STATE/tailnet-ports"
+pass "tailnet-ports cannot be read: the run stops at the read of that list and names the file; it is the first list read, so no rule changed"
+
 e2e_write_inventory
 harden target
 succeeded "run after a rollback"

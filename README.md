@@ -341,7 +341,7 @@ Every run that reaches stage 2 arms a transient systemd timer named `harden-linu
 
 - puts the saved SSH drop-in back and restarts sshd,
 - puts the saved `/etc/ufw` and `/etc/default/ufw` back, so rules the run added are gone, and runs `ufw reload`. The firewall is never disabled,
-- puts the saved `public-ports` and `tailnet-ports` back (or removes either file if the snapshot did not have it),
+- puts the saved `public-ports` and `tailnet-ports` back (or removes either file if the snapshot did not have it). If `/etc/ufw` could not be put back, both lists stay as the run wrote them, so the next run still removes the rules that run added,
 - deletes the snapshot and writes the time to `/var/lib/harden-linux/rolled-back`.
 
 `lockdown-confirmed` stays, the public door stays closed, and the tailnet login that the gate proved at the start of the run keeps working. If a run is cut off before it confirms and the next run starts before the timer fires, the next run keeps the original snapshot, the last state that was actually confirmed, instead of saving the half-changed one.
@@ -418,7 +418,7 @@ A new kernel or system library is not in use until the server reboots. By defaul
 
 - To choose another time, set `os_baseline_auto_reboot_time` to a quoted time such as `"03:15"`. Quote the value: YAML reads a bare `12:30` as the number 750.
 - To stop automatic reboots, set `os_baseline_auto_reboot_time: ""`. Then nothing reboots the server, and a kernel fix waits on disk until you reboot.
-- When an installed update waits for a reboot, the checks print `WARN  a reboot is pending` with the packages that asked for it. You see the line at the end of every run and when you run `harden-linux-verify` yourself.
+- When an installed update waits for a reboot, the checks print `WARN  a reboot is pending`, with the packages that asked for it when the system names them. You see the line at the end of every run and when you run `harden-linux-verify` yourself.
 - To reboot by hand, run `sudo reboot` over the tailnet. Tailscale, the firewall and the hardening services start again at boot.
 
 Do not start a run close to the automatic reboot time. The rollback timer does not survive a reboot.

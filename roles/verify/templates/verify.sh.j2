@@ -173,7 +173,9 @@ check "the daily check is scheduled ({{ alert_channels | join(', ') }})" systemc
 # --- pending reboot -------------------------------------------------------------------------------
 # An installed update (a kernel, a system library) is not in use until the server reboots.
 if [ -e /var/run/reboot-required ]; then
-  echo "WARN  a reboot is pending ($(sort -u /var/run/reboot-required.pkgs 2>/dev/null | xargs)); {{
+  # The packages that asked for it, when the system lists them.
+  pkgs="$(sort -u /var/run/reboot-required.pkgs 2>/dev/null | xargs)"
+  echo "WARN  a reboot is pending${pkgs:+ ($pkgs)}; {{
     'unattended-upgrades reboots at ' ~ os_baseline_auto_reboot_time if os_baseline_auto_reboot_time | length > 0
     else 'nothing reboots the server by itself' }}"
 fi
