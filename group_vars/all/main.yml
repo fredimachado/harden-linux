@@ -12,6 +12,11 @@ bootstrap_user: root
 # name the one source it is open to: "443/tcp from 203.0.113.0/24" (an IPv4 address or network).
 public_ports: []
 
+# Ports open over the tailnet (tailscale0) besides SSH, which is always allowed. Same form as
+# public_ports, e.g. ["9100/tcp", "9101/tcp from 100.64.0.99"]. Empty = SSH only. Ports that Docker
+# containers publish are not covered here and stay reachable from the whole tailnet.
+tailnet_ports: []
+
 # Tailscale control server. Empty = Tailscale's own; set it for Headscale.
 tailscale_login_server: ""
 
@@ -72,6 +77,11 @@ tailscale_direct_connections: false
 firewall_public_allowed: >-
   {{ (public_ports | map('regex_replace', '/32$', '') | list
       + (['41641/udp'] if tailscale_direct_connections | bool else [])) | unique | sort }}
+
+# Everything the firewall allows on tailscale0 (the ufw role applies it, verify checks it). SSH is how
+# the launcher gets in: always there, never an entry of tailnet_ports.
+firewall_tailnet_allowed: >-
+  {{ (['22/tcp'] + (tailnet_ports | map('regex_replace', '/32$', '') | list)) | unique | sort }}
 
 # --- Additional hardening ------------------------------------------------------------------------
 

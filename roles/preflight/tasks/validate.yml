@@ -43,38 +43,43 @@
       'ssh-ed25519 AAAAC3Nz... you@laptop' (the contents of your .pub file). The example placeholder 'AAAA...' is not a key.
     quiet: true
 
-- name: Check public_ports
+- name: Check public_ports and tailnet_ports
+  vars:
+    value: "{{ lookup('ansible.builtin.vars', item, default=None) }}"
   ansible.builtin.assert:
     that:
-      - public_ports is defined
-      - public_ports is sequence
-      - public_ports is not string
-      - public_ports is not mapping
-    fail_msg: "{{ inventory_hostname }}: public_ports must be a list such as [\"80/tcp\", \"443/tcp from 203.0.113.0/24\"]."
+      - value is sequence
+      - value is not string
+      - value is not mapping
+    fail_msg: "{{ inventory_hostname }}: {{ item }} must be a list such as [\"80/tcp\", \"443/tcp from 203.0.113.0/24\"]."
     quiet: true
+  loop:
+    - public_ports
+    - tailnet_ports
 
 # An entry is "port/proto" or "port/proto from source". The source is checked down to its host bits:
 # ufw would store 10.0.0.5/24 as 10.0.0.0/24, and verify compares what ufw shows with what is written here.
 # shortcut: IPv4 sources only, add IPv6 when a server that keeps IPv6 on needs a restricted port.
-- name: Check each entry of public_ports
+- name: Check each entry of public_ports and tailnet_ports
   vars:
-    source: "{{ (item.split(' from ') + [''])[1] }}"
+    entry: "{{ item.1 }}"
+    source: "{{ (entry.split(' from ') + [''])[1] }}"
     octets: "{{ source.split('/')[0].split('.') | map('int') | list }}"
     prefix: "{{ (source.split('/') + ['32'])[1] | int }}"
   ansible.builtin.assert:
     that:
-      - item is string
-      - item is match('^[0-9]{1,5}/(tcp|udp)( from ([0-9]{1,3}\.){3}[0-9]{1,3}(/([1-9]|[12][0-9]|3[0-2]))?)?$')
-      - (item.split('/')[0] | int) >= 1
-      - (item.split('/')[0] | int) <= 65535
+      - entry is string
+      - entry is match('^[0-9]{1,5}/(tcp|udp)( from ([0-9]{1,3}\.){3}[0-9]{1,3}(/([1-9]|[12][0-9]|3[0-2]))?)?$')
+      - (entry.split('/')[0] | int) >= 1
+      - (entry.split('/')[0] | int) <= 65535
       - source == '' or (octets | max) <= 255
       - source == '' or ((octets[0] * 16777216 + octets[1] * 65536 + octets[2] * 256 + octets[3]) % (2 ** (32 - (prefix | int)))) == 0
     fail_msg: >-
-      {{ inventory_hostname }}: public_ports entry '{{ item }}' is not a port such as "443/tcp" (1-65535, tcp or udp),
+      {{ inventory_hostname }}: {{ item.0 }} entry '{{ entry }}' is not a port such as "443/tcp" (1-65535, tcp or udp),
       or a port with its source such as "443/tcp from 203.0.113.0/24". The source is one IPv4 address, or an IPv4
       network written as its first address and a prefix of 1 to 32. IPv6 sources are not supported.
     quiet: true
-  loop: "{{ public_ports }}"
+  loop: "{{ (['public_ports'] | product(public_ports) | list) + (['tailnet_ports'] | product(tailnet_ports) | list) }}"
 
 # Each entry is written between quotes into an apt configuration file, and a file apt cannot parse
 # stops every apt command on the server.
