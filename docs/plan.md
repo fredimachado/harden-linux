@@ -114,11 +114,11 @@ Everything here runs through the connection that will be the only way in afterwa
 
 1. Preconditions, checked before anything changes: the distribution is supported, the node key does not expire (the check from stage 1, since later runs skip stage 1), and the break-glass account has a console password.
 2. OS baseline: package upgrade, unattended upgrades (the security archive and the vendor repositories the playbook adds), sysctl, journald, time sync, AppArmor checks. This runs before the timer is armed: a package upgrade can outlast the timer's window and locks nothing. The upgrade runs detached and is polled, so it survives `tailscaled` restarting.
-3. **Arm a rollback timer.** `systemd-run --on-active=15m` schedules a script. Every run that reaches this point arms it, first run or later. On a server that has never completed a confirmed lockdown, the script disables UFW, stops the CrowdSec firewall bouncer, removes the SSH hardening drop-in and restarts sshd: the public door reopens. On a confirmed server the run first saves a snapshot of the lockdown (the sshd drop-in, `/etc/ufw`, `/etc/default/ufw` and the record of public ports), and the script restores it: the public door stays closed and the server stays confirmed.
+3. **Arm a rollback timer.** `systemd-run --on-active=15m` schedules a script. Every run that reaches this point arms it, first run or later. On a server that has never completed a confirmed lockdown, the script disables UFW, stops the CrowdSec firewall bouncer, removes the SSH hardening drop-in and restarts sshd: the public door reopens. On a confirmed server the run first saves a snapshot of the lockdown (the sshd drop-in, `/etc/ufw`, `/etc/default/ufw` and the records of public and tailnet ports), and the script restores it: the public door stays closed and the server stays confirmed.
 4. SSH hardening: no root login, keys only, `AllowUsers` set to the admin. Validated with `sshd -t`, then a **fresh** connection is opened to prove new logins work. A session that survives the restart proves nothing.
-5. UFW: allow in on `tailscale0`, default deny incoming, allow only `public_ports`. Tailscale's own firewall rules are switched off (`tailscale set --netfilter-mode=off`). A fresh connection is opened again.
+5. UFW: allow SSH and `tailnet_ports` on `tailscale0`, allow only `public_ports`, default deny incoming, and remove any legacy allow-all rule on `tailscale0` once the SSH rule is in place. Tailscale's own firewall rules are switched off (`tailscale set --netfilter-mode=off`). A fresh connection is opened again.
 6. IPv6 off and auditd (toggles, on by default); fail2ban and CrowdSec (toggles, off by default: they read only sshd's log, and public SSH is closed).
-7. Docker firewall rules (`DOCKER-USER`), so containers that publish ports later are not reachable from the public interface.
+7. Docker firewall rules (`DOCKER-USER`), so containers that publish ports later are not reachable from outside the server except over the tailnet.
 
 ### Stage 3: verify and confirm
 
@@ -178,12 +178,12 @@ harden-linux/
 | `rollback_timer` | 2 and 3 | Arms the timed rollback before every lockdown, snapshotting a confirmed server first; cancels it after verification | Always |
 | `os_baseline` | 2 | Package upgrade (before the timer is armed, detached and polled), unattended upgrades for the security archive and for `os_baseline_auto_update_origins` (Tailscale and CrowdSec by default), with a reboot at `os_baseline_auto_reboot_time` when an update needs one, sysctl hardening, journald limits, an optional timezone, time sync, AppArmor checks | Always |
 | `ssh_hardening` | 2 | Key-only login, no root, `AllowUsers`, connection limits, in a drop-in named `00-<prefix>-hardening.conf` so it wins over cloud-init's `50-cloud-init.conf`. sshd is restarted through a script that compares the effective configuration with the one the daemon was started with. `AllowTcpForwarding` is a variable, since `no` breaks port forwarding and remote editors | Always |
-| `ufw` | 2 | Allow in on `tailscale0`, default deny, allow `public_ports` only (an entry can name the one source it is open to), plus `41641/udp` for direct Tailscale connections when `tailscale_direct_connections` is on. Rules that are no longer declared are removed, using a record of the public ports kept on the server. Switches Tailscale's own firewall rules off on a node that still has them | Always |
+| `ufw` | 2 | Allow SSH (`22/tcp`) and `tailnet_ports` on `tailscale0`, allow `public_ports` (plus `41641/udp` for direct Tailscale connections when `tailscale_direct_connections` is on), default deny incoming; an entry on either side can name the one source it is open to. Rules that are no longer declared are removed on both sides, using records kept on the server. Removes the legacy allow-all rule on `tailscale0` after the SSH rule is in place, and switches Tailscale's own firewall rules off on a node that still has them | Always |
 | `disable_ipv6` | 2 | Turns IPv6 off in sysctl and UFW | On by default |
 | `fail2ban` | 2 | `sshd` jail with UFW as the ban action; never bans the tailnet (`tailnet_cidrs`) | Off by default |
 | `crowdsec` | 2 | CrowdSec from its apt repository (no `curl \| bash`), with the firewall bouncer and the SSH collection, reading sshd from journald; a `cscli` allowlist for the tailnet ranges; optional Telegram and Discord alerts | Off by default |
 | `auditd` | 2 | Audit rules for identity files, privilege escalation, SSH configuration and login records | On by default |
-| `docker_lockdown` | 2 | `DOCKER-USER` rules that drop new connections from the public interface to container-published ports. Valid before Docker is installed | On by default |
+| `docker_lockdown` | 2 | `DOCKER-USER` rules that drop new connections from every interface except the tailnet, loopback and Docker's own bridges (`docker*`, `br-*`). Valid before Docker is installed | On by default |
 | `verify` | 3 | The daily check (a timer that posts failing checks and a pending reboot to the alert channels that are on), on-host checks (a pending reboot is reported as a warning, not a failure) plus the outside-in checks from your machine; also the break-glass check, which stage 2 runs before it locks anything | Always |
 
 Every file, marker and comment the roles write on the server carries one prefix, set by `managed_prefix` (default `harden-linux`). The prefix must not change after the first run: the playbook does not adopt files written under another name, so a different prefix writes a second set beside the first.
@@ -221,7 +221,6 @@ Not yet verified:
 - The macOS launcher, and the launcher run from Linux or WSL against a real checkout (the state-directory ownership fix has only been exercised on a Docker volume).
 - Interactive prompts on a real terminal, including the vault password prompt.
 - `auditd`, the AppArmor check and the time-sync wait on a real kernel. The harness cannot run auditd and has no AppArmor.
-- `docker_lockdown` against real Docker traffic. The rules are checked; the traffic is not.
 - A full Ansible run over the path where the container reaches the tailnet through the host's Tailscale client (Docker Desktop on Windows can open port 22 that way, but a full run is untested, and so is Docker Desktop on macOS). The container's MTU is 1500 and the tailnet's is 1280, which can stall large transfers.
 
 ## Decisions that were open

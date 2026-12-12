@@ -69,6 +69,17 @@ _e2e_client_path() {
 # The same goes for e2e_client. (A pipe inside `e2e_target sh -c '...'` is the target shell's own: fine.)
 e2e_target() { docker exec -i "$_E2E_TARGET" "$@"; }
 
+# Run a shell command on the target until it succeeds, at most $1 seconds.
+wait_on_target() {
+  local seconds="$1" i
+  shift
+  for i in $(seq 1 "$seconds"); do
+    e2e_target sh -c "$*" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
 # Run a command "from your machine": a throwaway runner container inside tsclient's netns.
 # $E2E_WORK is mounted at /e2e. stdin is passed through.
 e2e_client() {
@@ -76,11 +87,9 @@ e2e_client() {
     "$E2E_RUNNER_IMAGE" "$@"
 }
 
-# Succeeds once host:port accepts a TCP connection from the client, retrying for timeout seconds.
-# Exit 3 means "never connected"; any other non-zero exit is a harness problem.
-e2e_client_can_connect() {
-  local host="$1" port="$2" timeout="${3:-5}"
-  e2e_client python3 -I -c '
+# Python TCP connect probe used by e2e_client_can_connect and e2e_network_can_connect:
+# retries host:port for timeout seconds; exit 0 connected, 3 never connected.
+_E2E_TCP_PROBE='
 import socket, sys, time
 host, port, timeout = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
 deadline = time.time() + timeout
@@ -97,7 +106,21 @@ while True:
     if time.time() >= deadline:
         sys.exit(3)
     time.sleep(0.5)
-' "$host" "$port" "$timeout"
+'
+
+# Succeeds once host:port accepts a TCP connection from the client, retrying for timeout seconds.
+# Exit 3 means "never connected"; any other non-zero exit is a harness problem.
+e2e_client_can_connect() {
+  local host="$1" port="$2" timeout="${3:-5}"
+  e2e_client python3 -I -c "$_E2E_TCP_PROBE" "$host" "$port" "$timeout"
+}
+
+# Succeeds once host:port accepts a TCP connection from a throwaway runner on a Docker network.
+# Exit 3 means "never connected"; any other non-zero exit is a harness problem.
+e2e_network_can_connect() {
+  local network="$1" host="$2" port="$3" timeout="${4:-5}"
+  docker run --rm --network "$network" "$E2E_RUNNER_IMAGE" \
+    python3 -I -c "$_E2E_TCP_PROBE" "$host" "$port" "$timeout"
 }
 
 # --- stack lifecycle ---------------------------------------------------------------------------
@@ -367,6 +390,24 @@ e2e_write_secrets_vault() {
   ' _ "$@" || fail "could not create the vault file"
 }
 
+# Run the installed alert script on the target with urllib.request.urlopen replaced, so nothing
+# leaves the harness. send prints the request; refuse fails the way a refused post does.
+# usage: e2e_run_alert <send|refuse>
+e2e_run_alert() {
+  e2e_target python3 -c '
+import runpy, sys, urllib.request
+class Sent:
+    def close(self):
+        pass
+def urlopen(request, timeout=None):
+    if sys.argv[2] == "refuse":
+        raise OSError("refused by the stub")
+    print(request.full_url, request.data.decode())
+    return Sent()
+urllib.request.urlopen = urlopen
+runpy.run_path(sys.argv[1], run_name="__main__")' /usr/local/sbin/harden-linux-verify-alert "$1"
+}
+
 # Docker-friendly absolute path of an existing file.
 _e2e_native_file() { printf '%s/%s' "$(_e2e_native "$(dirname "$1")")" "$(basename "$1")"; }
 
@@ -610,6 +651,23 @@ assert_public_port_closed() {
   case "$rc" in
     3) return 0 ;;
     0) fail "public port $1 accepts connections" ;;
+    *) fail "closed-port probe itself failed (exit $rc)" ;;
+  esac
+}
+
+# From the client, to the target's tailnet address.
+assert_tailnet_port_open() {
+  local ip
+  ip="$(e2e_target_tailnet_ip)" || fail "target is not on the tailnet"
+  e2e_client_can_connect "$ip" "$1" 5 || fail "tailnet port $1 does not accept connections"
+}
+assert_tailnet_port_closed() {
+  local ip rc=0
+  ip="$(e2e_target_tailnet_ip)" || fail "target is not on the tailnet"
+  e2e_client_can_connect "$ip" "$1" 5 || rc=$?
+  case "$rc" in
+    3) return 0 ;;
+    0) fail "tailnet port $1 accepts connections" ;;
     *) fail "closed-port probe itself failed (exit $rc)" ;;
   esac
 }

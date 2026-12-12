@@ -1,7 +1,7 @@
 ---
 # The daily check: a timer runs the verification script once a day and posts its FAIL and WARN lines to
-# the alert channels (alert_channels: CrowdSec's Telegram and Discord). With no channel there is nobody
-# to tell, and the timer is removed.
+# the alert channels (alert_channels: Telegram and Discord when those are on). With no channel there is
+# nobody to tell, and the timer is removed.
 - name: Install the daily check
   when: alert_channels | length > 0
   block:

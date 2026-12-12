@@ -54,29 +54,17 @@ has_ok() { # <description>: verify printed an OK line with this description, in 
 no_ok() { # <description>: verify printed no line for this check
   ! grep -qF "OK    $1" <<<"$out" || { echo "$out"; fail "verify checked something that is switched off: $1"; }
 }
-# Run a shell command on the target until it succeeds, at most $1 seconds.
-wait_on_target() {
-  local seconds="$1" i
-  shift
-  for i in $(seq 1 "$seconds"); do
-    e2e_target sh -c "$*" >/dev/null 2>&1 && return 0
-    sleep 1
-  done
-  return 1
-}
 # The live DOCKER-USER chain holds each rule of the lockdown exactly once, and nothing else.
 assert_docker_user_chain() {
-  local rules public_if rule
+  local rules rule
   rules="$(e2e_target iptables -S DOCKER-USER)"
-  public_if="$(e2e_target ip -o -4 route show to default)"
-  public_if="$(awk '{print $5; exit}' <<<"$public_if")"
   for rule in \
     '-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' \
     '-A DOCKER-USER -i tailscale0 -j ACCEPT' \
     '-A DOCKER-USER -i lo -j ACCEPT' \
-    '-A DOCKER-USER -i docker0 -j RETURN' \
-    '-A DOCKER-USER -i br+ -j RETURN' \
-    "-A DOCKER-USER -i $public_if -m conntrack --ctstate NEW -j DROP"; do
+    '-A DOCKER-USER -i docker+ -j RETURN' \
+    '-A DOCKER-USER -i br-+ -j RETURN' \
+    '-A DOCKER-USER -m conntrack --ctstate NEW -j DROP'; do
     [ "$(grep -cxF -- "$rule" <<<"$rules")" = 1 ] || { echo "$rules"; fail "DOCKER-USER lacks '$rule' or has it more than once"; }
   done
   [ "$(grep -c '^-A DOCKER-USER' <<<"$rules")" = 6 ] || { echo "$rules"; fail "DOCKER-USER has other rules than the six of the lockdown"; }
@@ -111,7 +99,7 @@ has_ok "CrowdSec has the ssh-bf scenario"
 has_ok "the firewall bouncer is registered with CrowdSec"
 has_ok "the CrowdSec allowlist covers the tailnet"
 has_ok "DOCKER-USER accepts the tailnet interface"
-has_ok "DOCKER-USER drops new connections from the public interface"
+has_ok "DOCKER-USER drops new connections from everywhere else"
 pass "all roles on: run succeeded, locked, confirmed, every enabled role has its OK lines and none failed"
 
 # 2. behaviour, not files
@@ -302,7 +290,7 @@ has_ok "fail2ban has the sshd jail"
 has_ok "CrowdSec is active"
 has_ok "the CrowdSec firewall bouncer is active"
 has_ok "DOCKER-USER accepts the tailnet interface"
-has_ok "DOCKER-USER drops new connections from the public interface"
+has_ok "DOCKER-USER drops new connections from everywhere else"
 on_target ! -e "$STATE/rolled-back" || fail "stale rolled-back marker"
 assert_docker_user_chain
 assert_locked
@@ -343,32 +331,18 @@ pass "vault: refused without or with a wrong password, accepted with the right o
 # urlopen replaced, so nothing leaves the harness: "send" prints the request it was given, "refuse" fails
 # the way a refused post does.
 ALERT=/usr/local/sbin/harden-linux-verify-alert
-run_alert() { # send|refuse
-  e2e_target python3 -c '
-import runpy, sys, urllib.request
-class Sent:
-    def close(self):
-        pass
-def urlopen(request, timeout=None):
-    if sys.argv[2] == "refuse":
-        raise OSError("refused by the stub")
-    print(request.full_url, request.data.decode())
-    return Sent()
-urllib.request.urlopen = urlopen
-runpy.run_path(sys.argv[1], run_name="__main__")' "$ALERT" "$1"
-}
 has_ok "the daily check is scheduled (telegram)"
 e2e_target systemctl is-enabled --quiet harden-linux-verify-alert.timer || fail "the timer of the daily check is not enabled"
 [ "$(e2e_target stat -c %a "$ALERT")" = 700 ] || fail "the alert script is not mode 0700"
-sent="$(run_alert send 2>&1)" || fail "the alert script failed with nothing to report: $sent"
+sent="$(e2e_run_alert send 2>&1)" || fail "the alert script failed with nothing to report: $sent"
 [ -z "$sent" ] || fail "the daily check posted although every check passes: $sent"
 e2e_target touch /var/run/reboot-required
-sent="$(run_alert send 2>&1)" || fail "the alert script failed: $sent"
+sent="$(e2e_run_alert send 2>&1)" || fail "the alert script failed: $sent"
 grep -qF "https://api.telegram.org/bot$FAKE_TOKEN/sendMessage " <<<"$sent" || fail "the post does not go to Telegram's sendMessage: $sent"
 grep -qF "\"chat_id\": \"$FAKE_CHAT_ID\"" <<<"$sent" || fail "the post lacks the chat id: $sent"
 grep -qF 'target: harden-linux checks\nWARN  a reboot is pending' <<<"$sent" || fail "the post lacks the warning: $sent"
 alert_rc=0
-alert_out="$(run_alert refuse 2>&1)" || alert_rc=$?
+alert_out="$(e2e_run_alert refuse 2>&1)" || alert_rc=$?
 [ "$alert_rc" = 1 ] || fail "a refused post: expected exit 1, got $alert_rc"
 grep -qx 'telegram: refused by the stub' <<<"$alert_out" || fail "a refused post is not reported by its channel: $alert_out"
 grep -qF "$FAKE_TOKEN" <<<"$alert_out" && fail "the Telegram token appears in the report of a refused post"

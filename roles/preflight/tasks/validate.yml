@@ -43,38 +43,43 @@
       'ssh-ed25519 AAAAC3Nz... you@laptop' (the contents of your .pub file). The example placeholder 'AAAA...' is not a key.
     quiet: true
 
-- name: Check public_ports
+- name: Check public_ports and tailnet_ports
+  vars:
+    value: "{{ lookup('ansible.builtin.vars', item, default=None) }}"
   ansible.builtin.assert:
     that:
-      - public_ports is defined
-      - public_ports is sequence
-      - public_ports is not string
-      - public_ports is not mapping
-    fail_msg: "{{ inventory_hostname }}: public_ports must be a list such as [\"80/tcp\", \"443/tcp from 203.0.113.0/24\"]."
+      - value is sequence
+      - value is not string
+      - value is not mapping
+    fail_msg: "{{ inventory_hostname }}: {{ item }} must be a list such as [\"80/tcp\", \"443/tcp from 203.0.113.0/24\"]."
     quiet: true
+  loop:
+    - public_ports
+    - tailnet_ports
 
 # An entry is "port/proto" or "port/proto from source". The source is checked down to its host bits:
 # ufw would store 10.0.0.5/24 as 10.0.0.0/24, and verify compares what ufw shows with what is written here.
 # shortcut: IPv4 sources only, add IPv6 when a server that keeps IPv6 on needs a restricted port.
-- name: Check each entry of public_ports
+- name: Check each entry of public_ports and tailnet_ports
   vars:
-    source: "{{ (item.split(' from ') + [''])[1] }}"
+    entry: "{{ item.1 }}"
+    source: "{{ (entry.split(' from ') + [''])[1] }}"
     octets: "{{ source.split('/')[0].split('.') | map('int') | list }}"
     prefix: "{{ (source.split('/') + ['32'])[1] | int }}"
   ansible.builtin.assert:
     that:
-      - item is string
-      - item is match('^[0-9]{1,5}/(tcp|udp)( from ([0-9]{1,3}\.){3}[0-9]{1,3}(/([1-9]|[12][0-9]|3[0-2]))?)?$')
-      - (item.split('/')[0] | int) >= 1
-      - (item.split('/')[0] | int) <= 65535
+      - entry is string
+      - entry is match('^[0-9]{1,5}/(tcp|udp)( from ([0-9]{1,3}\.){3}[0-9]{1,3}(/([1-9]|[12][0-9]|3[0-2]))?)?$')
+      - (entry.split('/')[0] | int) >= 1
+      - (entry.split('/')[0] | int) <= 65535
       - source == '' or (octets | max) <= 255
       - source == '' or ((octets[0] * 16777216 + octets[1] * 65536 + octets[2] * 256 + octets[3]) % (2 ** (32 - (prefix | int)))) == 0
     fail_msg: >-
-      {{ inventory_hostname }}: public_ports entry '{{ item }}' is not a port such as "443/tcp" (1-65535, tcp or udp),
+      {{ inventory_hostname }}: {{ item.0 }} entry '{{ entry }}' is not a port such as "443/tcp" (1-65535, tcp or udp),
       or a port with its source such as "443/tcp from 203.0.113.0/24". The source is one IPv4 address, or an IPv4
       network written as its first address and a prefix of 1 to 32. IPv6 sources are not supported.
     quiet: true
-  loop: "{{ public_ports }}"
+  loop: "{{ (['public_ports'] | product(public_ports) | list) + (['tailnet_ports'] | product(tailnet_ports) | list) }}"
 
 # Each entry is written between quotes into an apt configuration file, and a file apt cannot parse
 # stops every apt command on the server.
@@ -113,22 +118,11 @@
       "UTC" or "Europe/Lisbon" (the names `timedatectl list-timezones` prints). Leave it empty to keep the server's.
     quiet: true
 
-# The alert channels are CrowdSec's, and CrowdSec is off by default. A channel switched on without it
-# would post nothing and say nothing.
-- name: Check the alert channels have CrowdSec
-  ansible.builtin.assert:
-    that: (crowdsec_enabled | bool) or not ((crowdsec_telegram_enabled | bool) or (crowdsec_discord_enabled | bool))
-    fail_msg: >-
-      {{ inventory_hostname }}: crowdsec_telegram_enabled or crowdsec_discord_enabled is true but crowdsec_enabled
-      is false. The alerts, and the daily check that posts to them, come with CrowdSec: set crowdsec_enabled: true
-      as well, or switch the channel off.
-    quiet: true
-
-# The CrowdSec alert channels need their secrets (plain variables from secrets.yml or -e). A channel
+# An alert channel that is on needs its secrets (plain variables from secrets.yml or -e). A channel
 # switched on without them is refused here, before anything reaches the server.
 - name: Check the CrowdSec Telegram secrets
   ansible.builtin.assert:
-    that: lookup('ansible.builtin.vars', item, default='') | string | trim | length > 0
+    that: lookup('ansible.builtin.vars', item, default='') | default('', true) | string | trim | length > 0
     fail_msg: >-
       {{ inventory_hostname }}: crowdsec_telegram_enabled is true but {{ item }} is not set. Put it in secrets.yml
       (see secrets.yml.example) or pass it with -e, or set crowdsec_telegram_enabled: false.
@@ -136,7 +130,7 @@
   loop:
     - crowdsec_telegram_bot_token
     - crowdsec_telegram_chat_id
-  when: (crowdsec_enabled | bool) and (crowdsec_telegram_enabled | bool)
+  when: crowdsec_telegram_enabled | bool
 
 - name: Check the CrowdSec Discord secret
   ansible.builtin.assert:
@@ -146,4 +140,4 @@
       a Discord webhook URL (https://discord.com/api/webhooks/...). Put it in secrets.yml (see secrets.yml.example)
       or pass it with -e, or set crowdsec_discord_enabled: false.
     quiet: true
-  when: (crowdsec_enabled | bool) and (crowdsec_discord_enabled | bool)
+  when: crowdsec_discord_enabled | bool

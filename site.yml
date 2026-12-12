@@ -123,7 +123,7 @@
       ansible.builtin.import_role:
         name: auditd
       when: auditd_enabled | bool
-    - name: Keep container-published ports off the public interface
+    - name: Keep container-published ports closed to the outside except over the tailnet
       ansible.builtin.import_role:
         name: docker_lockdown
       when: docker_lockdown_enabled | bool
