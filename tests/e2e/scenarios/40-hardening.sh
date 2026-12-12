@@ -54,16 +54,6 @@ has_ok() { # <description>: verify printed an OK line with this description, in 
 no_ok() { # <description>: verify printed no line for this check
   ! grep -qF "OK    $1" <<<"$out" || { echo "$out"; fail "verify checked something that is switched off: $1"; }
 }
-# Run a shell command on the target until it succeeds, at most $1 seconds.
-wait_on_target() {
-  local seconds="$1" i
-  shift
-  for i in $(seq 1 "$seconds"); do
-    e2e_target sh -c "$*" >/dev/null 2>&1 && return 0
-    sleep 1
-  done
-  return 1
-}
 # The live DOCKER-USER chain holds each rule of the lockdown exactly once, and nothing else.
 assert_docker_user_chain() {
   local rules rule

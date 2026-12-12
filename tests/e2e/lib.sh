@@ -69,6 +69,17 @@ _e2e_client_path() {
 # The same goes for e2e_client. (A pipe inside `e2e_target sh -c '...'` is the target shell's own: fine.)
 e2e_target() { docker exec -i "$_E2E_TARGET" "$@"; }
 
+# Run a shell command on the target until it succeeds, at most $1 seconds.
+wait_on_target() {
+  local seconds="$1" i
+  shift
+  for i in $(seq 1 "$seconds"); do
+    e2e_target sh -c "$*" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
 # Run a command "from your machine": a throwaway runner container inside tsclient's netns.
 # $E2E_WORK is mounted at /e2e. stdin is passed through.
 e2e_client() {
