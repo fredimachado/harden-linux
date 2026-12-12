@@ -87,11 +87,9 @@ e2e_client() {
     "$E2E_RUNNER_IMAGE" "$@"
 }
 
-# Succeeds once host:port accepts a TCP connection from the client, retrying for timeout seconds.
-# Exit 3 means "never connected"; any other non-zero exit is a harness problem.
-e2e_client_can_connect() {
-  local host="$1" port="$2" timeout="${3:-5}"
-  e2e_client python3 -I -c '
+# Python TCP connect probe used by e2e_client_can_connect and e2e_network_can_connect:
+# retries host:port for timeout seconds; exit 0 connected, 3 never connected.
+_E2E_TCP_PROBE='
 import socket, sys, time
 host, port, timeout = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
 deadline = time.time() + timeout
@@ -108,7 +106,21 @@ while True:
     if time.time() >= deadline:
         sys.exit(3)
     time.sleep(0.5)
-' "$host" "$port" "$timeout"
+'
+
+# Succeeds once host:port accepts a TCP connection from the client, retrying for timeout seconds.
+# Exit 3 means "never connected"; any other non-zero exit is a harness problem.
+e2e_client_can_connect() {
+  local host="$1" port="$2" timeout="${3:-5}"
+  e2e_client python3 -I -c "$_E2E_TCP_PROBE" "$host" "$port" "$timeout"
+}
+
+# Succeeds once host:port accepts a TCP connection from a throwaway runner on a Docker network.
+# Exit 3 means "never connected"; any other non-zero exit is a harness problem.
+e2e_network_can_connect() {
+  local network="$1" host="$2" port="$3" timeout="${4:-5}"
+  docker run --rm --network "$network" "$E2E_RUNNER_IMAGE" \
+    python3 -I -c "$_E2E_TCP_PROBE" "$host" "$port" "$timeout"
 }
 
 # --- stack lifecycle ---------------------------------------------------------------------------

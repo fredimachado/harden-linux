@@ -25,33 +25,9 @@ first_run() {
   TS_AUTHKEY="$(e2e_authkey)" HARDEN_ADMIN_PASSWORD="$ADMIN_PASSWORD" harden target --password "$@"
 }
 
-# Succeeds once host:port accepts a TCP connection from a throwaway runner on the second network.
-# Exit 3 means "never connected"; any other non-zero exit is a harness problem.
-side_can_connect() {
-  local host="$1" port="$2" timeout="${3:-5}"
-  docker run --rm --network "$SIDE_NET" "$E2E_RUNNER_IMAGE" python3 -I -c '
-import socket, sys, time
-host, port, timeout = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
-deadline = time.time() + timeout
-while True:
-    s = socket.socket()
-    s.settimeout(min(3, max(0.5, deadline - time.time())))
-    try:
-        s.connect((host, port))
-        sys.exit(0)
-    except OSError:
-        pass
-    finally:
-        s.close()
-    if time.time() >= deadline:
-        sys.exit(3)
-    time.sleep(0.5)
-' "$host" "$port" "$timeout"
-}
-
 assert_side_port_closed() {
   local rc=0
-  side_can_connect "$SIDE_IP" "$1" 5 || rc=$?
+  e2e_network_can_connect "$SIDE_NET" "$SIDE_IP" "$1" 5 || rc=$?
   case "$rc" in
     3) return 0 ;;
     0) fail "second-interface port $1 ($SIDE_IP:$1) accepts connections" ;;
@@ -213,7 +189,7 @@ grep -qxF -- "-A DOCKER-USER -i $default_if -m conntrack --ctstate NEW -j DROP" 
 pub_open=0
 side_open=0
 e2e_client_can_connect "$E2E_PUBLIC_IP" 8080 5 && pub_open=1 || true
-side_can_connect "$SIDE_IP" 8080 5 && side_open=1 || true
+e2e_network_can_connect "$SIDE_NET" "$SIDE_IP" 8080 5 && side_open=1 || true
 echo "  --- case 3 old-block probes: $E2E_PUBLIC_IP:8080 open=$pub_open, $SIDE_IP:8080 open=$side_open"
 [ "$pub_open" -eq 1 ] || [ "$side_open" -eq 1 ] ||
   fail "case 3: neither $E2E_PUBLIC_IP nor $SIDE_IP answered on 8080 with the old block"
