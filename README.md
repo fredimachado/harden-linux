@@ -426,7 +426,9 @@ Do not start a run close to the automatic reboot time. The rollback timer does n
 
 ## Testing
 
-The repository includes an end-to-end harness in `tests/e2e`. It runs the real launcher and playbook in local Docker containers: a simulated public network, a Headscale tailnet, a client machine, and a fresh Ubuntu 24.04 server with systemd. It covers the launcher's refusals, first contact by password and by key, the gate, the lockdown and rollback, the optional roles, and each supported distribution. It cannot simulate a provider's firewall, console or a real kernel. How to run it is in [tests/e2e/README.md](tests/e2e/README.md).
+The repository includes an end-to-end harness in `tests/e2e`. It runs the real launcher and playbook in local Docker containers: a simulated public network, a Headscale tailnet, a client machine, and a fresh Ubuntu 24.04 server with systemd. It covers the launcher's refusals, first contact by password and by key, the gate, the lockdown and rollback, the optional roles, and each supported distribution. It cannot simulate a provider's firewall, console or a real kernel.
+
+GitHub Actions runs the whole suite for every pull request and every push to `main`, one job per scenario (`.github/workflows/e2e.yml`). On your own machine, run only the scenarios your change touches, for example `bash tests/e2e/run.sh 30-lockdown`: the whole suite takes a few hours there. The details are in [tests/e2e/README.md](tests/e2e/README.md).
 
 ## Not verified
 
@@ -435,7 +437,7 @@ These have not been tested. Treat them as open until they are.
 - A full run against a real VPS with the real Tailscale service.
 - Console break-glass login on a real provider.
 - The macOS launcher.
-- The launcher run from Linux or WSL with a real checkout. The state-directory ownership fix has only been exercised on a Docker volume.
+- The launcher run from WSL, and from Linux against a real server. From Linux it runs in CI only, against the harness: a GitHub Actions runner with a real checkout, where scenario `10-launcher` checks that the state directory and the checkout still belong to the checkout's owner.
 - Interactive prompts on a real terminal, including the guided setup, the login question and the vault password prompt. The harness drives them on a pseudo-terminal. The offer to create an SSH key has been exercised for `harden.sh` only, not for `harden.ps1`.
 - `auditd`, the AppArmor check and the time-sync wait on a real kernel. The harness cannot run auditd, and it has no AppArmor.
 - A message of the daily check arriving on Telegram or Discord. The harness checks the request the script builds, with the network call replaced. It does not check that either service accepts it.
