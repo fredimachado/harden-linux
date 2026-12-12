@@ -367,6 +367,24 @@ e2e_write_secrets_vault() {
   ' _ "$@" || fail "could not create the vault file"
 }
 
+# Run the installed alert script on the target with urllib.request.urlopen replaced, so nothing
+# leaves the harness. send prints the request; refuse fails the way a refused post does.
+# usage: e2e_run_alert <send|refuse>
+e2e_run_alert() {
+  e2e_target python3 -c '
+import runpy, sys, urllib.request
+class Sent:
+    def close(self):
+        pass
+def urlopen(request, timeout=None):
+    if sys.argv[2] == "refuse":
+        raise OSError("refused by the stub")
+    print(request.full_url, request.data.decode())
+    return Sent()
+urllib.request.urlopen = urlopen
+runpy.run_path(sys.argv[1], run_name="__main__")' /usr/local/sbin/harden-linux-verify-alert "$1"
+}
+
 # Docker-friendly absolute path of an existing file.
 _e2e_native_file() { printf '%s/%s' "$(_e2e_native "$(dirname "$1")")" "$(basename "$1")"; }
 

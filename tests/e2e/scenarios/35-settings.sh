@@ -24,6 +24,7 @@ admin_key="$(e2e_keypair admin)"
 e2e_reset_target
 
 # 1. values that cannot be right are refused on the control machine, before the server is contacted
+rm -f "$E2E_WORK/secrets.yml"
 for bad in "os_baseline_timezone=Lisbon time" "os_baseline_auto_reboot_time=25:00" 'os_baseline_auto_update_origins=["Tailscale"]' \
   'os_baseline_auto_update_origins=["origin=X\"; Evil \"1"]' crowdsec_telegram_enabled=true \
   'public_ports=["443/tcp from 10.0.0.5/24"]' 'public_ports=["443/tcp from 10.0.0.256"]' 'public_ports=["443/tcp from 2001:db8::/32"]' \
@@ -34,7 +35,7 @@ for bad in "os_baseline_timezone=Lisbon time" "os_baseline_auto_reboot_time=25:0
   assert_public_ssh_password_works
   e2e_target getent passwd deploy >/dev/null && fail "$bad: the admin user exists, the server was touched"
 done
-pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, update origins that are not patterns, an alert channel without CrowdSec (crowdsec_enabled is false here), sources and tailnet_ports entries that are not valid"
+pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, update origins that are not patterns, an alert channel without its secrets, sources and tailnet_ports entries that are not valid"
 
 # 2. everything set
 # Three public ports (one to the control machine's public address, one to another address, one to
@@ -107,6 +108,27 @@ assert_tailnet_port_closed 9101
 assert_public_ssh_closed
 assert_tailnet_ssh_works deploy "$admin_key"
 pass "sources changed: 443 is closed to the old source, the removed public and tailnet ports are closed; no automatic reboot and no extra update origin with empty values"
+
+# 4b. the daily check without CrowdSec, on the confirmed server of cases 2 to 4
+VAULT_PASSWORD="vault-pw-$$"
+FAKE_TOKEN="123456789:fake-telegram-token-$$"
+FAKE_CHAT_ID="-1001234567890"
+e2e_write_secrets_vault "$VAULT_PASSWORD" "crowdsec_telegram_bot_token=$FAKE_TOKEN" "crowdsec_telegram_chat_id=$FAKE_CHAT_ID"
+e2e_write_inventory os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_time= 'os_baseline_auto_update_origins=[]' "public_ports=[\"443/tcp from $ELSEWHERE\"]" crowdsec_telegram_enabled=true
+HARDEN_VAULT_PASSWORD="$VAULT_PASSWORD" harden target
+succeeded "daily check without CrowdSec"
+has_ok "the daily check is scheduled (telegram)"
+e2e_target systemctl is-enabled --quiet harden-linux-verify-alert.timer || fail "the timer of the daily check is not enabled"
+e2e_target test ! -e /etc/crowdsec || fail "CrowdSec is installed although crowdsec_enabled is false"
+e2e_target touch /var/run/reboot-required
+sent="$(e2e_run_alert send 2>&1)" || fail "the alert script failed: $sent"
+grep -qF "https://api.telegram.org/bot$FAKE_TOKEN/sendMessage " <<<"$sent" || fail "the post does not go to Telegram's sendMessage: $sent"
+grep -qF "\"chat_id\": \"$FAKE_CHAT_ID\"" <<<"$sent" || fail "the post lacks the chat id: $sent"
+grep -qF 'target: harden-linux checks\nWARN  a reboot is pending' <<<"$sent" || fail "the post lacks the warning: $sent"
+grep -qF "$FAKE_TOKEN" <<<"$out" && { fail "the Telegram token appears in the launcher output"; }
+e2e_target rm -f /var/run/reboot-required
+rm -f "$E2E_WORK/secrets.yml"
+pass "daily check without CrowdSec: scheduled (telegram), CrowdSec absent, posts a pending reboot, token never printed"
 
 # 5. admin_passwordless_sudo: false. sudo asks deploy for its password, the console password: a first
 # run uses the one it was given, a later run needs HARDEN_SUDO_PASSWORD (no terminal here).

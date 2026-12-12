@@ -343,32 +343,18 @@ pass "vault: refused without or with a wrong password, accepted with the right o
 # urlopen replaced, so nothing leaves the harness: "send" prints the request it was given, "refuse" fails
 # the way a refused post does.
 ALERT=/usr/local/sbin/harden-linux-verify-alert
-run_alert() { # send|refuse
-  e2e_target python3 -c '
-import runpy, sys, urllib.request
-class Sent:
-    def close(self):
-        pass
-def urlopen(request, timeout=None):
-    if sys.argv[2] == "refuse":
-        raise OSError("refused by the stub")
-    print(request.full_url, request.data.decode())
-    return Sent()
-urllib.request.urlopen = urlopen
-runpy.run_path(sys.argv[1], run_name="__main__")' "$ALERT" "$1"
-}
 has_ok "the daily check is scheduled (telegram)"
 e2e_target systemctl is-enabled --quiet harden-linux-verify-alert.timer || fail "the timer of the daily check is not enabled"
 [ "$(e2e_target stat -c %a "$ALERT")" = 700 ] || fail "the alert script is not mode 0700"
-sent="$(run_alert send 2>&1)" || fail "the alert script failed with nothing to report: $sent"
+sent="$(e2e_run_alert send 2>&1)" || fail "the alert script failed with nothing to report: $sent"
 [ -z "$sent" ] || fail "the daily check posted although every check passes: $sent"
 e2e_target touch /var/run/reboot-required
-sent="$(run_alert send 2>&1)" || fail "the alert script failed: $sent"
+sent="$(e2e_run_alert send 2>&1)" || fail "the alert script failed: $sent"
 grep -qF "https://api.telegram.org/bot$FAKE_TOKEN/sendMessage " <<<"$sent" || fail "the post does not go to Telegram's sendMessage: $sent"
 grep -qF "\"chat_id\": \"$FAKE_CHAT_ID\"" <<<"$sent" || fail "the post lacks the chat id: $sent"
 grep -qF 'target: harden-linux checks\nWARN  a reboot is pending' <<<"$sent" || fail "the post lacks the warning: $sent"
 alert_rc=0
-alert_out="$(run_alert refuse 2>&1)" || alert_rc=$?
+alert_out="$(e2e_run_alert refuse 2>&1)" || alert_rc=$?
 [ "$alert_rc" = 1 ] || fail "a refused post: expected exit 1, got $alert_rc"
 grep -qx 'telegram: refused by the stub' <<<"$alert_out" || fail "a refused post is not reported by its channel: $alert_out"
 grep -qF "$FAKE_TOKEN" <<<"$alert_out" && fail "the Telegram token appears in the report of a refused post"
