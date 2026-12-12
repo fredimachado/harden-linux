@@ -132,6 +132,8 @@ sent="$(e2e_run_alert send 2>&1)" || fail "the alert script failed: $sent"
 grep -qF "https://api.telegram.org/bot$FAKE_TOKEN/sendMessage " <<<"$sent" || fail "the post does not go to Telegram's sendMessage: $sent"
 grep -qF "\"chat_id\": \"$FAKE_CHAT_ID\"" <<<"$sent" || fail "the post lacks the chat id: $sent"
 grep -qF 'target: harden-linux checks\nWARN  a reboot is pending' <<<"$sent" || fail "the post lacks the warning: $sent"
+# Nothing names the packages here (no reboot-required.pkgs beside the marker): no empty brackets.
+grep -qF 'WARN  a reboot is pending; nothing reboots the server by itself' <<<"$sent" || fail "the warning of a reboot no package asked for is not the plain one: $sent"
 grep -qF "$FAKE_TOKEN" <<<"$out" && { fail "the Telegram token appears in the launcher output"; }
 e2e_target rm -f /var/run/reboot-required
 rm -f "$E2E_WORK/secrets.yml"
