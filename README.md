@@ -341,7 +341,7 @@ Every run that reaches stage 2 arms a transient systemd timer named `harden-linu
 
 - puts the saved SSH drop-in back and restarts sshd,
 - puts the saved `/etc/ufw` and `/etc/default/ufw` back, so rules the run added are gone, and runs `ufw reload`. The firewall is never disabled,
-- puts the saved `public-ports` and `tailnet-ports` back (or removes either file if the snapshot did not have it),
+- puts the saved `public-ports` and `tailnet-ports` back (or removes either file if the snapshot did not have it). If `/etc/ufw` could not be put back, both lists stay as the run wrote them, so the next run still removes the rules that run added,
 - deletes the snapshot and writes the time to `/var/lib/harden-linux/rolled-back`.
 
 `lockdown-confirmed` stays, the public door stays closed, and the tailnet login that the gate proved at the start of the run keeps working. If a run is cut off before it confirms and the next run starts before the timer fires, the next run keeps the original snapshot, the last state that was actually confirmed, instead of saving the half-changed one.
