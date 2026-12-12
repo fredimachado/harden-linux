@@ -278,19 +278,19 @@ The `os_baseline` role always runs. It installs unattended-upgrades and ufw, ena
 | `disable_ipv6_enabled` | `true` | Turns IPv6 off in sysctl and in ufw. Refuses if the tailnet address is not IPv4. |
 | `fail2ban_enabled` | `false` | Bans repeated SSH failures for an hour, through ufw. The tailnet is never banned. See the note below. |
 | `crowdsec_enabled` | `false` | CrowdSec with the iptables firewall bouncer, the sshd collection, and an allowlist that covers the tailnet. See the note below. |
-| `crowdsec_telegram_enabled` | `false` | Telegram alerts: CrowdSec's bans and [the daily check](#the-daily-check). Needs `crowdsec_enabled: true`, and `crowdsec_telegram_bot_token` and `crowdsec_telegram_chat_id` in `secrets.yml`. |
-| `crowdsec_discord_enabled` | `false` | Discord alerts: CrowdSec's bans and [the daily check](#the-daily-check). Needs `crowdsec_enabled: true`, and `crowdsec_discord_webhook_url` in `secrets.yml`. |
+| `crowdsec_telegram_enabled` | `false` | Telegram alerts: [the daily check](#the-daily-check), and CrowdSec's bans when `crowdsec_enabled` is true. Needs `crowdsec_telegram_bot_token` and `crowdsec_telegram_chat_id` in `secrets.yml`. |
+| `crowdsec_discord_enabled` | `false` | Discord alerts: [the daily check](#the-daily-check), and CrowdSec's bans when `crowdsec_enabled` is true. Needs `crowdsec_discord_webhook_url` in `secrets.yml`. |
 | `auditd_enabled` | `true` | Audit rules for identity files, sudo, SSH configuration and login records. |
 | `docker_lockdown_enabled` | `true` | `DOCKER-USER` rules that drop new connections arriving on the public interface. |
 | `tailnet_cidrs` | `["100.64.0.0/10", "fd7a:115c:a1e0::/48"]` | Address ranges that fail2ban and CrowdSec never ban. The firewall does not use these ranges; it trusts the `tailscale0` interface. |
 
-fail2ban and CrowdSec are off by default. Both read sshd's log and nothing else, and both are told never to ban the tailnet. With public SSH closed, the only logins sshd sees come over the tailnet, so neither has anything to act on. Turn them on when you keep `22/tcp` in `public_ports`. CrowdSec is also what the Telegram and Discord alerts come with; a channel switched on without `crowdsec_enabled: true` is refused before the server is contacted.
+fail2ban and CrowdSec are off by default. Both read sshd's log and nothing else, and both are told never to ban the tailnet. With public SSH closed, the only logins sshd sees come over the tailnet, so neither has anything to act on. Turn them on when you keep `22/tcp` in `public_ports`. A Telegram or Discord channel that is on carries the daily check whether CrowdSec is on or not; CrowdSec posts its bans to that channel only when `crowdsec_enabled` is true.
 
 With `docker_lockdown_enabled` (on by default), new connections from the public interface to ports that containers publish are dropped, even when that port is listed in `public_ports`. `public_ports` opens ports for services that run on the host itself. Ports that Docker containers publish are not covered by `tailnet_ports` either, and stay reachable from the whole tailnet. `verify` checks that the rules exist; they have not been tested against live container traffic (see [Not verified](#not-verified)).
 
 ## Secrets
 
-The CrowdSec alert channels, which the daily check also posts to, need values that should not sit in the inventory. They go in `secrets.yml` at the repository root, which is git-ignored.
+The Telegram and Discord alert channels need values that should not sit in the inventory. They go in `secrets.yml` at the repository root, which is git-ignored.
 
 ```bash
 cp secrets.yml.example secrets.yml
@@ -366,7 +366,7 @@ It prints an OK or FAIL line for each check, and exits non-zero if any check fai
 
 ### The daily check
 
-A run tells you what it found. Between runs, nothing does, unless an alert channel is on: `crowdsec_enabled: true` together with `crowdsec_telegram_enabled` or `crowdsec_discord_enabled`. Then the server checks itself once a day.
+A run tells you what it found. Between runs, nothing does, unless an alert channel is on: `crowdsec_telegram_enabled` or `crowdsec_discord_enabled`. Then the server checks itself once a day. CrowdSec is not required for that; when `crowdsec_enabled` is also true, CrowdSec posts its bans to the same channels.
 
 A systemd timer, `harden-linux-verify-alert.timer`, runs the checks at midnight, in the server's timezone. When a check fails or a reboot is pending, it posts those `FAIL` and `WARN` lines to the channels that are on. When every check passes it posts nothing. It posts again the next day for as long as the cause is there.
 
