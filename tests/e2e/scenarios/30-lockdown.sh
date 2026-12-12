@@ -159,6 +159,14 @@ pass "Tailscale's own firewall rules (first in INPUT, 41641/udp open to all): ve
 # rule, an unconfirmed migration rolls back cleanly (and drops the new state file), and a confirmed
 # migration removes the old rule without ever leaving tailscale0 without 22/tcp.
 e2e_target ufw allow in on tailscale0 comment harden-linux-tailnet >/dev/null
+# Both 22/tcp and Anywhere on tailscale0 are present: verify must fail and report both, so a
+# verify that silently ignores Anywhere cannot pass on a server that holds both rules.
+verify_both="$(e2e_target /usr/local/sbin/harden-linux-verify 2>&1)" && fail "verify passes with both 22/tcp and Anywhere on tailscale0"
+grep -qxF 'INFO  ports allowed on tailscale0: [22/tcp Anywhere]' <<<"$verify_both" ||
+  fail "verify INFO line does not show both 22/tcp and Anywhere on tailscale0: $verify_both"
+grep -qxF 'FAIL  the ports allowed on tailscale0 are exactly [22/tcp]' <<<"$verify_both" ||
+  fail "verify does not name the tailscale0 ports check when both rules are present: $verify_both"
+[ "$(grep -c '^FAIL' <<<"$verify_both")" = 1 ] || fail "verify fails more than the one check when both rules are present: $verify_both"
 e2e_target ufw delete allow in on tailscale0 to any port 22 proto tcp >/dev/null
 e2e_target rm -f "$STATE/tailnet-ports"
 ufw_fixture="$(ufw_rules)"
@@ -189,7 +197,7 @@ assert_public_ssh_closed
 e2e_write_inventory 'public_ports=["443/tcp"]'
 harden target
 succeeded "confirmed tailnet_ports migration"
-grep -qF 'changed=4' <<<"$out" || { echo "$out"; fail "expected exact change count on migration"; }
+grep -Eq 'changed=4 ' <<<"$out" || { echo "$out"; fail "expected exact change count on migration"; }
 migrated_ufw="$(ufw_rules)"
 ! grep -qF 'Anywhere on tailscale0' <<<"$migrated_ufw" || { echo "$migrated_ufw"; fail "Anywhere on tailscale0 is still present after migration"; }
 [ "$(e2e_target cat "$STATE/tailnet-ports")" = "22/tcp" ] || fail "tailnet-ports is not '22/tcp': $(e2e_target cat "$STATE/tailnet-ports")"
