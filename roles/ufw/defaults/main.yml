@@ -2,3 +2,6 @@
 # The rules (one per line, as in firewall_public_allowed) the firewall allowed from the public internet
 # on the last run.
 ufw_applied_ports_file: "{{ managed_state_dir }}/public-ports"
+# The rules (one per line, as in firewall_tailnet_allowed) the firewall allowed on tailscale0 on the
+# last run.
+ufw_applied_tailnet_ports_file: "{{ managed_state_dir }}/tailnet-ports"

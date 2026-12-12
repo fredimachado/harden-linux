@@ -1,0 +1,56 @@
+---
+# Reconciles one side of the firewall ("tailnet" on tailscale0, or "public" with no interface).
+# Expects ufw_side: { name, interface, allowed, file }.
+- name: "Read the {{ ufw_side.name }} ports allowed on the last run"
+  ansible.builtin.slurp:
+    src: "{{ ufw_side.file }}"
+  register: ufw_applied
+  failed_when: false
+
+- name: "Work out which {{ ufw_side.name }} rules are no longer declared"
+  ansible.builtin.set_fact:
+    ufw_stale_ports: >-
+      {{ ((ufw_applied.content | b64decode).splitlines() | select | list if ufw_applied.content is defined else [])
+         | difference(ufw_side.allowed) }}
+
+# Recorded before any rule is added, so a run cut off half way still leaves a list that covers every
+# rule it may have added; the exact list is written once the rules are in place.
+- name: "Remember the {{ ufw_side.name }} ports that may be open"
+  ansible.builtin.copy:
+    dest: "{{ ufw_side.file }}"
+    content: "{{ (ufw_side.allowed + ufw_stale_ports) | unique | sort | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+# An entry is "port/proto" or "port/proto from source".
+# For the public side, direction and interface are omitted so ufw status shows public rules without an interface.
+- name: "Allow the declared {{ ufw_side.name }} ports"
+  community.general.ufw:
+    rule: allow
+    direction: "{{ 'in' if ufw_side.interface else omit }}"
+    interface: "{{ ufw_side.interface or omit }}"
+    port: "{{ item.split('/')[0] }}"
+    proto: "{{ item.split()[0].split('/')[1] }}"
+    from_ip: "{{ (item.split(' from ') + ['any'])[1] }}"
+    comment: "{{ managed_prefix }}-{{ ufw_side.name }}"
+  loop: "{{ ufw_side.allowed }}"
+
+- name: "Remove the {{ ufw_side.name }} rules that are no longer declared"
+  community.general.ufw:
+    rule: allow
+    direction: "{{ 'in' if ufw_side.interface else omit }}"
+    interface: "{{ ufw_side.interface or omit }}"
+    port: "{{ item.split('/')[0] }}"
+    proto: "{{ item.split()[0].split('/')[1] }}"
+    from_ip: "{{ (item.split(' from ') + ['any'])[1] }}"
+    delete: true
+  loop: "{{ ufw_stale_ports }}"
+
+- name: "Remember the {{ ufw_side.name }} ports"
+  ansible.builtin.copy:
+    dest: "{{ ufw_side.file }}"
+    content: "{{ ufw_side.allowed | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0644"
