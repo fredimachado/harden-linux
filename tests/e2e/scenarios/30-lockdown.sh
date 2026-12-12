@@ -383,9 +383,12 @@ assert_stage1_state
 on_target ! -e "$STATE/lockdown-confirmed" || fail "lockdown-confirmed exists after a rollback"
 pass "unconfirmed lockdown: rolled back after the delay, stage 1 state restored"
 
-# 4b. the list of the ports allowed on the last run is there and cannot be read (a directory in its
-# place): the run stops at the read, before it changes a rule. Taken for "no list", it would keep the
-# rule of every entry that was removed since. The rollback above left the lists of the unconfirmed run.
+# 4b. a list of the ports allowed on the last run is there and cannot be read (a directory in its
+# place): the run stops at the read of that list and reconciles nothing on that list's side. Taken for
+# "no list", it would keep the rule of every entry that was removed since. The list here is
+# tailnet-ports, which the role reads first, before either side has changed anything, so the firewall's
+# files must be as they were. With public-ports the run would stop after the tailnet side was
+# reconciled. The rollback above left the lists of the unconfirmed run.
 e2e_target sh -ec "mv $STATE/tailnet-ports /root/tailnet-ports.aside && mkdir $STATE/tailnet-ports"
 files_before="$(ufw_files)"
 e2e_write_inventory 'tailnet_ports=["9100/tcp"]'
@@ -396,7 +399,7 @@ grep -qF 'Read the tailnet ports allowed on the last run' <<<"$stopped_at" ||
   { echo "$out"; fail "the run did not stop at the read of the list, but at: $stopped_at"; }
 [ "$(ufw_files)" = "$files_before" ] || fail "the run changed the firewall's files although it could not read the list"
 e2e_target sh -ec "rmdir $STATE/tailnet-ports && mv /root/tailnet-ports.aside $STATE/tailnet-ports"
-pass "a list of allowed ports that cannot be read: the run stops at the read and names the file, no rule changed"
+pass "tailnet-ports cannot be read: the run stops at the read of that list and names the file; it is the first list read, so no rule changed"
 
 e2e_write_inventory
 harden target
