@@ -84,7 +84,7 @@ check_distribution() { # <base image>
   has_ok "the firewall bouncer is registered with CrowdSec"
   has_ok "the CrowdSec allowlist covers the tailnet"
   has_ok "DOCKER-USER accepts the tailnet interface"
-  has_ok "DOCKER-USER drops new connections from the public interface"
+  has_ok "DOCKER-USER drops new connections from everywhere else"
   # The policy is written per distribution: what unattended-upgrades reads from it must be the security
   # archive, whichever syntax the distribution wants, and the two vendor repositories of the default.
   allowed="$(e2e_target unattended-upgrade --dry-run -d 2>&1 | grep -F 'Allowed origins are' || true)"

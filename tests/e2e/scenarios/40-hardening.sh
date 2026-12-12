@@ -66,17 +66,15 @@ wait_on_target() {
 }
 # The live DOCKER-USER chain holds each rule of the lockdown exactly once, and nothing else.
 assert_docker_user_chain() {
-  local rules public_if rule
+  local rules rule
   rules="$(e2e_target iptables -S DOCKER-USER)"
-  public_if="$(e2e_target ip -o -4 route show to default)"
-  public_if="$(awk '{print $5; exit}' <<<"$public_if")"
   for rule in \
     '-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' \
     '-A DOCKER-USER -i tailscale0 -j ACCEPT' \
     '-A DOCKER-USER -i lo -j ACCEPT' \
-    '-A DOCKER-USER -i docker0 -j RETURN' \
-    '-A DOCKER-USER -i br+ -j RETURN' \
-    "-A DOCKER-USER -i $public_if -m conntrack --ctstate NEW -j DROP"; do
+    '-A DOCKER-USER -i docker+ -j RETURN' \
+    '-A DOCKER-USER -i br-+ -j RETURN' \
+    '-A DOCKER-USER -m conntrack --ctstate NEW -j DROP'; do
     [ "$(grep -cxF -- "$rule" <<<"$rules")" = 1 ] || { echo "$rules"; fail "DOCKER-USER lacks '$rule' or has it more than once"; }
   done
   [ "$(grep -c '^-A DOCKER-USER' <<<"$rules")" = 6 ] || { echo "$rules"; fail "DOCKER-USER has other rules than the six of the lockdown"; }
@@ -111,7 +109,7 @@ has_ok "CrowdSec has the ssh-bf scenario"
 has_ok "the firewall bouncer is registered with CrowdSec"
 has_ok "the CrowdSec allowlist covers the tailnet"
 has_ok "DOCKER-USER accepts the tailnet interface"
-has_ok "DOCKER-USER drops new connections from the public interface"
+has_ok "DOCKER-USER drops new connections from everywhere else"
 pass "all roles on: run succeeded, locked, confirmed, every enabled role has its OK lines and none failed"
 
 # 2. behaviour, not files
@@ -302,7 +300,7 @@ has_ok "fail2ban has the sshd jail"
 has_ok "CrowdSec is active"
 has_ok "the CrowdSec firewall bouncer is active"
 has_ok "DOCKER-USER accepts the tailnet interface"
-has_ok "DOCKER-USER drops new connections from the public interface"
+has_ok "DOCKER-USER drops new connections from everywhere else"
 on_target ! -e "$STATE/rolled-back" || fail "stale rolled-back marker"
 assert_docker_user_chain
 assert_locked
