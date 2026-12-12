@@ -35,7 +35,14 @@ for bad in "os_baseline_timezone=Lisbon time" "os_baseline_auto_reboot_time=25:0
   assert_public_ssh_password_works
   e2e_target getent passwd deploy >/dev/null && fail "$bad: the admin user exists, the server was touched"
 done
-pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, update origins that are not patterns, an alert channel without its secrets, sources and tailnet_ports entries that are not valid"
+printf 'crowdsec_telegram_bot_token:\ncrowdsec_telegram_chat_id: "-1001234567890"\n' >"$E2E_WORK/secrets.yml"
+e2e_write_inventory crowdsec_telegram_enabled=true
+first_run
+refused "a Telegram token left blank" "crowdsec_telegram_bot_token"
+assert_public_ssh_password_works
+e2e_target getent passwd deploy >/dev/null && fail "a Telegram token left blank: the admin user exists, the server was touched"
+rm -f "$E2E_WORK/secrets.yml"
+pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, update origins that are not patterns, an alert channel without its secrets, a Telegram token left blank, sources and tailnet_ports entries that are not valid"
 
 # 2. everything set
 # Three public ports (one to the control machine's public address, one to another address, one to
