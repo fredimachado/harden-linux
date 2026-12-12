@@ -382,6 +382,22 @@ assert_stage1_state
 [ "$(timer_state)" != active ] || fail "the timer is still active after it fired"
 on_target ! -e "$STATE/lockdown-confirmed" || fail "lockdown-confirmed exists after a rollback"
 pass "unconfirmed lockdown: rolled back after the delay, stage 1 state restored"
+
+# 4b. the list of the ports allowed on the last run is there and cannot be read (a directory in its
+# place): the run stops at the read, before it changes a rule. Taken for "no list", it would keep the
+# rule of every entry that was removed since. The rollback above left the lists of the unconfirmed run.
+e2e_target sh -ec "mv $STATE/tailnet-ports /root/tailnet-ports.aside && mkdir $STATE/tailnet-ports"
+files_before="$(ufw_files)"
+e2e_write_inventory 'tailnet_ports=["9100/tcp"]'
+harden target
+refused "a list of allowed ports that cannot be read" "$STATE/tailnet-ports"
+stopped_at="$(awk '/^TASK \[/ { task = $0 } /^fatal: / { print task; exit }' <<<"$out")"
+grep -qF 'Read the tailnet ports allowed on the last run' <<<"$stopped_at" ||
+  { echo "$out"; fail "the run did not stop at the read of the list, but at: $stopped_at"; }
+[ "$(ufw_files)" = "$files_before" ] || fail "the run changed the firewall's files although it could not read the list"
+e2e_target sh -ec "rmdir $STATE/tailnet-ports && mv /root/tailnet-ports.aside $STATE/tailnet-ports"
+pass "a list of allowed ports that cannot be read: the run stops at the read and names the file, no rule changed"
+
 e2e_write_inventory
 harden target
 succeeded "run after a rollback"
