@@ -20,22 +20,32 @@ sshd_uses() { sshd -T 2>/dev/null | grep -qx "$1"; }
 tailscale_running() {
   tailscale status --json | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("BackendState") == "Running" else 1)'
 }
-# Every ALLOW rule that applies to any source, except the tailnet interface rule, as its "To" part; and
-# every rule of the playbook that names a source, as "To from source". A rule with a source that someone
-# else added is not public and is left out.
-public_allowed() {
-  ufw status | sed -e 's/ (v6)//g' | awk '
+# Ports allowed by ufw on one side ("tailnet" or "public"), one entry per line.
+#   tailnet: every ALLOW rule whose "To" ends in " on tailscale0", without that suffix, plus
+#     " from <source>" when the source is not Anywhere (so an old "Anywhere on tailscale0" rule
+#     prints as "Anywhere" and fails the check).
+#   public: every ALLOW rule not bound to tailscale0 that applies to Anywhere, and every rule of
+#     the playbook that names a source (a source-restricted rule someone else added is not public
+#     and is left out).
+# The " (v6)" twin of a rule counts once.
+allowed_ports() {
+  ufw status | sed -e 's/ (v6)//g' | awk -v side="$1" '
     /ALLOW/ {
       managed = /# {{ managed_prefix }}-public *$/
       sub(/ *#.*/, "")
       to = $0
       sub(/ +ALLOW.*/, "", to)
       gsub(/ +/, " ", to)
-      if ($NF == "Anywhere") { if (to != "Anywhere on tailscale0") print to }
-      else if (managed) print to " from " $NF
+      on_tailnet = sub(/ on tailscale0$/, "", to)
+      if (side == "tailnet") {
+        if (on_tailnet) print ($NF == "Anywhere") ? to : to " from " $NF
+      } else if (!on_tailnet) {
+        if ($NF == "Anywhere") print to
+        else if (managed) print to " from " $NF
+      }
     }' | LC_ALL=C sort -u
 }
-public_ports_are_exactly() { [ "$(echo $(public_allowed))" = "$1" ]; }
+ports_are_exactly() { [ "$(echo $(allowed_ports "$1"))" = "$2" ]; }
 # Read from the kernel, not from ufw: Tailscale's own chains (ts-input, ts-forward) sit ahead of ufw's and
 # accept everything on tailscale0 and 41641/udp from anywhere, and `ufw status` shows none of it.
 no_tailscale_rules() {
@@ -48,11 +58,13 @@ $(ip6tables -S 2>/dev/null)"
 # --- firewall -------------------------------------------------------------------------------------
 check "ufw is active" ufw_says '^Status: active'
 check "ufw denies incoming by default" ufw_says '^Default: deny \(incoming\)'
-check "ufw allows everything in on tailscale0" ufw_says '^Anywhere on tailscale0 +ALLOW'
+echo "INFO  ports allowed on tailscale0: [$(echo $(allowed_ports tailnet))]"
+check "the ports allowed on tailscale0 are exactly [{{ firewall_tailnet_allowed | join(' ') }}]" \
+  ports_are_exactly tailnet "{{ firewall_tailnet_allowed | join(' ') }}"
 check "Tailscale leaves the firewall to ufw" no_tailscale_rules
-echo "INFO  publicly allowed ports: [$(echo $(public_allowed))]"
+echo "INFO  publicly allowed ports: [$(echo $(allowed_ports public))]"
 check "the publicly allowed ports are exactly [{{ firewall_public_allowed | join(' ') }}]" \
-  public_ports_are_exactly "{{ firewall_public_allowed | join(' ') }}"
+  ports_are_exactly public "{{ firewall_public_allowed | join(' ') }}"
 
 # --- ssh ------------------------------------------------------------------------------------------
 check "sshd configuration is valid" sshd -t
