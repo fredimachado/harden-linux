@@ -35,7 +35,7 @@ You run one command on your own computer. The command starts a Docker container 
 - The firewall denies all incoming traffic except SSH and the ports you listed in `tailnet_ports` on `tailscale0`, and the ports you listed in `public_ports` (for a web server, 80 and 443). Public SSH on port 22 is closed.
 - Security updates install automatically, and so do new versions of Tailscale. The packages were upgraded once during the run. The server reboots itself at 04:30 on a day when an update needs it, unless you change the time or turn that off.
 - Kernel network hardening, persistent and size-limited system logs, and a synchronized clock.
-- Optional extras, on by default: IPv6 off, auditd (audit trail), and firewall rules that keep Docker-published ports off the public interface. fail2ban and CrowdSec are available and off by default. See [Optional hardening](../README.md#optional-hardening).
+- Optional extras, on by default: IPv6 off, auditd (audit trail), and firewall rules that keep Docker-published ports off every interface except the tailnet. fail2ban and CrowdSec are available and off by default. See [Optional hardening](../README.md#optional-hardening).
 
 ## 2. How it works, in plain words
 
@@ -183,9 +183,9 @@ The `os_baseline` role always runs (unattended upgrades, ufw, kernel hardening, 
 | `os_baseline_require_time_sync` | waits for the clock to synchronize | the clock belongs to the hypervisor or container host |
 | `disable_ipv6_enabled` | turns IPv6 off | you need IPv6 for your own services |
 | `auditd_enabled` | audit rules | your server's kernel does not support auditd; the README lists auditd on a real kernel as not verified |
-| `docker_lockdown_enabled` | keeps Docker-published ports off the public interface | see the note below |
+| `docker_lockdown_enabled` | keeps Docker-published ports off every interface except the tailnet | see the note below |
 
-**Docker note.** With `docker_lockdown_enabled` on, new connections from the public interface to ports that Docker containers publish are dropped, even when that port is in `public_ports`. `public_ports` opens ports for services that run directly on the host. Ports that Docker containers publish are not covered by `tailnet_ports` either, and stay reachable from the whole tailnet. If you plan to publish container ports to the world, read [Optional hardening](../README.md#optional-hardening) first.
+**Docker note.** With `docker_lockdown_enabled` on, new connections to ports that Docker containers publish are dropped on every interface except `tailscale0`, even when that port is in `public_ports` (covering both the public interface and any second interface such as a private network). `public_ports` opens ports for services that run directly on the host. Ports that Docker containers publish are not covered by `tailnet_ports` either, and stay reachable from the whole tailnet. While this is on, a Docker host forwards new connections only for the tailnet and Docker's own bridges (`docker*`, `br-*`), so other forwarding on the host (libvirt, LXD, a WireGuard server) or a Docker network with a custom bridge name is dropped. Set `docker_lockdown_enabled: false` if you need that or plan to publish container ports to the world; see [Optional hardening](../README.md#optional-hardening).
 
 **Reboot note.** The server reboots itself at 04:30, in its own timezone (UTC on most images), on a day when an installed update needs a reboot. Your services go down for that minute. Set `os_baseline_auto_reboot_time` to another quoted time such as `"03:15"`, or to `""` to reboot only by hand. See [Updates and reboots](../README.md#updates-and-reboots).
 
