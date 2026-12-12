@@ -159,13 +159,10 @@ check "auditd has the identity rules loaded" audit_has_identity_rules
 
 # --- docker_lockdown ------------------------------------------------------------------------------
 docker_user_accepts_tailnet() { iptables -S DOCKER-USER | grep -qx -- '-A DOCKER-USER -i tailscale0 -j ACCEPT'; }
-docker_user_drops_public() {
-  local nic
-  nic="$(ip -o -4 route show to default | awk '{print $5; exit}')"
-  [ -n "$nic" ] && iptables -S DOCKER-USER | grep -qx -- "-A DOCKER-USER -i $nic -m conntrack --ctstate NEW -j DROP"
-}
+# Presence, not last position: older Docker versions append their own -j RETURN to the chain.
+docker_user_drops_other() { iptables -S DOCKER-USER | grep -qx -- '-A DOCKER-USER -m conntrack --ctstate NEW -j DROP'; }
 check "DOCKER-USER accepts the tailnet interface" docker_user_accepts_tailnet
-check "DOCKER-USER drops new connections from the public interface" docker_user_drops_public
+check "DOCKER-USER drops new connections from everywhere else" docker_user_drops_other
 {% endif %}
 {% if alert_channels | length > 0 %}
 

@@ -1,26 +1,9 @@
 ---
 # DOCKER-USER rules in ufw's after.rules: containers that publish ports later are not reachable from
-# the public interface. The chain is created by the ufw reload, so this is valid before Docker is
+# outside the tailnet. The chain is created by the ufw reload, so this is valid before Docker is
 # installed (nothing jumps to the chain until Docker does).
-# The facts of the play were gathered before the package upgrade, and an upgrade can rename the
-# interface: on an Ubuntu 26.04 cloud image whose boot-time rename failed, upgrading udev and netplan
-# renamed enp1s0 to eth0 mid-run, and a rule for the old name drops nothing.
-- name: Read the network facts again
-  ansible.builtin.setup:
-    gather_subset:
-      - "!all"
-      - "!min"
-      - network
-
-- name: Check the public interface is known
-  ansible.builtin.assert:
-    that:
-      - ansible_facts.default_ipv4 is defined
-      - ansible_facts.default_ipv4.interface | default('') | length > 0
-    fail_msg: >-
-      {{ inventory_hostname }}: could not detect the default-route interface (ansible_facts.default_ipv4.interface);
-      the DOCKER-USER rules need it. Set docker_lockdown_enabled: false to skip them.
-    quiet: true
+# docker+ covers docker0 and Swarm's docker_gwbridge; br-+ matches Docker's br-<id> bridges without
+# matching a host bridge such as br0 that may carry the public address.
 
 - name: Manage the DOCKER-USER block in after.rules
   ansible.builtin.blockinfile:
