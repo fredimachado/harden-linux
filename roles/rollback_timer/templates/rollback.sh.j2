@@ -32,6 +32,11 @@ if [ -e "$snap/complete" ]; then
   else
     rm -f {{ ufw_applied_ports_file }}
   fi
+  if [ -e "$snap/tailnet-ports" ]; then
+    cp -p "$snap/tailnet-ports" {{ ufw_applied_tailnet_ports_file }}
+  else
+    rm -f {{ ufw_applied_tailnet_ports_file }}
+  fi
   # Rebuilds every ufw chain from the restored files; the firewall stays enabled.
   ufw reload
   if [ -x {{ ssh_restart_script }} ]; then
