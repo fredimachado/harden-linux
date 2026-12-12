@@ -437,7 +437,7 @@ These have not been tested. Treat them as open until they are.
 - A full run against a real VPS with the real Tailscale service.
 - Console break-glass login on a real provider.
 - The macOS launcher.
-- The launcher run from Linux or WSL with a real checkout. The state-directory ownership fix has only been exercised on a Docker volume.
+- The launcher run from WSL, and from Linux against a real server. From Linux it runs in CI only, against the harness: a GitHub Actions runner with a real checkout, where scenario `10-launcher` checks that the state directory and the checkout still belong to the checkout's owner.
 - Interactive prompts on a real terminal, including the guided setup, the login question and the vault password prompt. The harness drives them on a pseudo-terminal. The offer to create an SSH key has been exercised for `harden.sh` only, not for `harden.ps1`.
 - `auditd`, the AppArmor check and the time-sync wait on a real kernel. The harness cannot run auditd, and it has no AppArmor.
 - A message of the daily check arriving on Telegram or Discord. The harness checks the request the script builds, with the network call replaced. It does not check that either service accepts it.

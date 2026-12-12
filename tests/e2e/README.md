@@ -42,11 +42,27 @@ job without a change to the workflow. A job runs `bash tests/e2e/run.sh <scenari
 it fails, a last step prints the containers, the logs of headscale and tsclient, and the failed units
 and the end of the journal of the target.
 
+The first run, on 2026-12-12, passed every job and took 44 minutes, the time of its slowest job,
+`50-distributions`. `40-hardening` took 31 minutes, `30-lockdown` 29, `35-settings` 10, and the other
+five between 1 and 7. About a minute and a half of each job builds the runner image and starts the
+stack. The workflow stops a job after 90 minutes, about twice the slowest one.
+
+That run was on the `ubuntu-26.04` image: kernel 7.0.0-1020-azure, Docker 29.4.2, compose 5.1.3,
+cgroup v2. A step of each job prints these, so a later run shows what a new runner image changed. Two
+things differ from Docker Desktop:
+
+- `chown` is real on the runner's checkout, so `10-launcher` runs its ownership checks. On Docker
+  Desktop's Windows mounts it skips them.
+- The runner's kernel has AppArmor (`/sys/module/apparmor/parameters/enabled` is `Y`). The harness
+  still sets `os_baseline_require_apparmor`, `os_baseline_require_time_sync` and `auditd_enabled` to
+  false everywhere, as "What it cannot simulate" explains, so CI exercises none of the three. Nobody has
+  tried them on the runner.
+
 | Scenario | Proves |
 | --- | --- |
 | `00-harness` | the harness itself: systemd, the runner image, a tailnet join, tailnet SSH, a ufw lockdown, a timer rollback |
 | `05-key-expiry` | `tests/unit/key_expiry.yml`: the key-expiry decision on fixtures (needs the image only) |
-| `10-launcher` | launcher behaviour: refusals, extra `ansible-playbook` arguments passed through, first contact by password and key, missing Python, unsupported distribution, nothing root-owned left in the checkout (only checked where ownership is real: a Linux filesystem, not Docker Desktop's Windows mounts) |
+| `10-launcher` | launcher behaviour: refusals, extra `ansible-playbook` arguments passed through, first contact by password and key, missing Python, unsupported distribution, nothing root-owned left in the checkout (only checked where ownership is real: a Linux filesystem, as in CI, not Docker Desktop's Windows mounts) |
 | `15-setup` | the first experience: the host is optional (the only host of the inventory is used; several are refused and listed; no inventory and no terminal is refused with a pointer to the guided setup), `--first-run` runs stage 1 on a server that is on the tailnet, and on a pseudo-terminal: the guided setup (validated answers asked again, the summary, the inventory it writes, the first run it goes on into) and the "how do you log in" question of a first run |
 | `20-stage1` | stage 1 (admin user, Tailscale joined with its own firewall rules off, state file, expiry check) and the gate, through the launcher |
 | `30-lockdown` | stages 2 and 3: rollback timer, ssh hardening, ufw, verify and confirm; second run (timer armed and cancelled, nothing left behind); a server with Tailscale's default firewall rules (its chain first in `INPUT`, `41641/udp` open to every address: verify fails on them and one run removes them); unconfirmed and cut runs roll back, on a fresh server to the stage 1 state and on a confirmed one to the confirmed lockdown (public door closed); expiring key, missing break-glass, key mode, declared public 22 |

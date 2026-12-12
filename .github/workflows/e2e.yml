@@ -39,7 +39,8 @@ jobs:
     name: ${{ matrix.scenario }}
     needs: scenarios
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # About twice the slowest scenario: 50-distributions took 43 minutes in the first run.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
