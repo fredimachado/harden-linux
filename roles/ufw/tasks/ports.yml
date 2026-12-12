@@ -1,11 +1,18 @@
 ---
 # Reconciles one side of the firewall ("tailnet" on tailscale0, or "public" with no interface).
 # Expects ufw_side: { name, interface, allowed, file }.
+- name: "Look for the list of {{ ufw_side.name }} ports allowed on the last run"
+  ansible.builtin.stat:
+    path: "{{ ufw_side.file }}"
+  register: ufw_applied_file
+
+# Only a missing list means that no run has allowed anything yet. A list that is there and cannot be
+# read stops the run here: taken for an empty one, it would keep the rule of every entry removed since.
 - name: "Read the {{ ufw_side.name }} ports allowed on the last run"
   ansible.builtin.slurp:
     src: "{{ ufw_side.file }}"
   register: ufw_applied
-  failed_when: false
+  when: ufw_applied_file.stat.exists
 
 - name: "Work out which {{ ufw_side.name }} rules are no longer declared"
   ansible.builtin.set_fact:
