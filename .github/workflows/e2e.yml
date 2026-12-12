@@ -1,0 +1,81 @@
+# The e2e suite (tests/e2e), one job per scenario, all at once. Each job has a runner to itself, so
+# the harness's fixed container names do not collide. See tests/e2e/README.md, "CI".
+name: e2e
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request replaces the run that is still going.
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scenarios:
+    name: list scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The pattern run.sh uses for "every scenario": a new file is picked up without a change here.
+      - name: List tests/e2e/scenarios
+        id: list
+        run: |
+          cd tests/e2e/scenarios
+          names="$(printf '%s\n' [0-9][0-9]-*.sh | sed 's/\.sh$//' | jq -Rnc '[inputs]')"
+          echo "$names"
+          echo "names=$names" >>"$GITHUB_OUTPUT"
+
+  scenario:
+    name: ${{ matrix.scenario }}
+    needs: scenarios
+    runs-on: ubuntu-latest
+    # About twice the slowest scenario: 50-distributions took 43 minutes in the first run.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.scenarios.outputs.names) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # What the harness depends on and a runner image can change: the kernel (the target is a
+      # privileged container on it), cgroup v2 for systemd, the tun device for Tailscale.
+      - name: Show what the harness runs on
+        run: |
+          echo "kernel   $(uname -r)"
+          echo "docker   $(docker version --format '{{.Server.Version}}'), compose $(docker compose version --short)"
+          echo "cgroup   $(stat -fc %T /sys/fs/cgroup)"
+          echo "apparmor $(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || echo absent)"
+          ls -l /dev/net/tun
+
+      # The name comes from a file name of the pull request: handed over as a variable, never
+      # written into the script.
+      - name: Run the scenario
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: bash tests/e2e/run.sh "$SCENARIO"
+
+      - name: Show the state of the harness
+        if: failure()
+        run: |
+          docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
+          for container in harden-e2e-headscale harden-e2e-tsclient; do
+            echo "--- $container"
+            docker logs --tail 100 "$container" 2>&1 || true
+          done
+          echo "--- target: failed units"
+          docker exec harden-e2e-target systemctl --failed --no-pager || true
+          echo "--- target: the end of the journal"
+          docker exec harden-e2e-target journalctl --no-pager -n 300 || true
