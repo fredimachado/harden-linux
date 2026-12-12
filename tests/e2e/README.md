@@ -24,9 +24,23 @@ uses Tailscale's relays over TLS and has no such setting.
 Needs Docker (Linux engine) and bash; works from Git Bash on Windows and from Linux.
 
 ```bash
-bash tests/e2e/run.sh                # every scenarios/NN-*.sh, each in its own bash process
-bash tests/e2e/run.sh 00-harness     # selected scenarios
+bash tests/e2e/run.sh 30-lockdown            # one scenario
+bash tests/e2e/run.sh 10-launcher 20-stage1  # several, one after the other
+bash tests/e2e/run.sh                        # every scenarios/NN-*.sh, each in its own bash process
 ```
+
+On your own machine, run the scenarios your change touches and leave the whole suite to CI. The suite
+is serial and takes a few hours (`30-lockdown` alone about 45 minutes on Docker Desktop), and the stack
+has fixed container names, so a machine can run only one of them at a time.
+
+### CI
+
+`.github/workflows/e2e.yml` runs the whole suite on GitHub Actions, for every pull request and every
+push to `main`: one job per file in `scenarios/`, all at the same time, each on an `ubuntu-latest`
+runner of its own. The list of jobs is read from the directory, so a new `scenarios/NN-name.sh` gets its
+job without a change to the workflow. A job runs `bash tests/e2e/run.sh <scenario>`, nothing else; when
+it fails, a last step prints the containers, the logs of headscale and tsclient, and the failed units
+and the end of the journal of the target.
 
 | Scenario | Proves |
 | --- | --- |

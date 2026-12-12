@@ -426,7 +426,9 @@ Do not start a run close to the automatic reboot time. The rollback timer does n
 
 ## Testing
 
-The repository includes an end-to-end harness in `tests/e2e`. It runs the real launcher and playbook in local Docker containers: a simulated public network, a Headscale tailnet, a client machine, and a fresh Ubuntu 24.04 server with systemd. It covers the launcher's refusals, first contact by password and by key, the gate, the lockdown and rollback, the optional roles, and each supported distribution. It cannot simulate a provider's firewall, console or a real kernel. How to run it is in [tests/e2e/README.md](tests/e2e/README.md).
+The repository includes an end-to-end harness in `tests/e2e`. It runs the real launcher and playbook in local Docker containers: a simulated public network, a Headscale tailnet, a client machine, and a fresh Ubuntu 24.04 server with systemd. It covers the launcher's refusals, first contact by password and by key, the gate, the lockdown and rollback, the optional roles, and each supported distribution. It cannot simulate a provider's firewall, console or a real kernel.
+
+GitHub Actions runs the whole suite for every pull request and every push to `main`, one job per scenario (`.github/workflows/e2e.yml`). On your own machine, run only the scenarios your change touches, for example `bash tests/e2e/run.sh 30-lockdown`: the whole suite takes a few hours there. The details are in [tests/e2e/README.md](tests/e2e/README.md).
 
 ## Not verified
 
