@@ -17,6 +17,12 @@ public_ports: []
 # containers publish are not covered here and stay reachable from the whole tailnet.
 tailnet_ports: []
 
+# The other servers of this server's Docker Swarm, by their address on the private network the Swarm
+# runs on, e.g. ["10.0.0.3"], and this server's interface on that network, e.g. "eth1". Each
+# peer may reach, on that interface only, what firewall_swarm_allowed lists. Empty = nothing is opened.
+swarm_peers: []
+swarm_interface: ""
+
 # Tailscale control server. Empty = Tailscale's own; set it for Headscale.
 tailscale_login_server: ""
 
@@ -82,6 +88,14 @@ firewall_public_allowed: >-
 # the launcher gets in: always there, never an entry of tailnet_ports.
 firewall_tailnet_allowed: >-
   {{ (['22/tcp'] + (tailnet_ports | map('regex_replace', '/32$', '') | list)) | unique | sort }}
+
+# Everything the firewall allows from swarm_peers (the ufw role applies it, verify checks it): cluster
+# management, node discovery (tcp and udp), the overlay network's VXLAN, and ESP, the IPsec protocol
+# that carries the VXLAN of an overlay network created with --opt encrypted. Each entry names its
+# interface, so its rule can still be removed after swarm_interface changed or was emptied.
+firewall_swarm_allowed: >-
+  {{ ['2377/tcp', '7946/tcp', '7946/udp', '4789/udp', 'esp'] | product(swarm_peers) | map('join', ' from ')
+     | map('regex_replace', '$', ' on ' ~ swarm_interface) | unique | sort }}
 
 # --- Additional hardening ------------------------------------------------------------------------
 

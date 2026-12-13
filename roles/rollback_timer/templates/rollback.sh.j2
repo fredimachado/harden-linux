@@ -29,20 +29,17 @@ if [ -e "$snap/complete" ]; then
     logger -t {{ rollback_timer_unit }} "rollback: could not restore /etc/ufw from the snapshot"
   fi
   rm -rf "$new"
-  # The two lists name the rules a later run has to remove, so they go back only together with the
+  # The lists name the rules a later run has to remove, so they go back only together with the
   # rules they describe. When /etc/ufw is still the run's, they stay the run's too and name every
-  # rule it added.
+  # rule it added. A list the snapshot lacks did not exist when it was taken.
   if [ -n "$ufw_restored" ]; then
-    if [ -e "$snap/public-ports" ]; then
-      cp -p "$snap/public-ports" {{ ufw_applied_ports_file }}
-    else
-      rm -f {{ ufw_applied_ports_file }}
-    fi
-    if [ -e "$snap/tailnet-ports" ]; then
-      cp -p "$snap/tailnet-ports" {{ ufw_applied_tailnet_ports_file }}
-    else
-      rm -f {{ ufw_applied_tailnet_ports_file }}
-    fi
+    for list in {{ ufw_applied_files | join(' ') }}; do
+      if [ -e "$snap/${list##*/}" ]; then
+        cp -p "$snap/${list##*/}" "$list"
+      else
+        rm -f "$list"
+      fi
+    done
   fi
   # Rebuilds every ufw chain from the restored files; the firewall stays enabled.
   ufw reload

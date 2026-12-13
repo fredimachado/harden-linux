@@ -60,8 +60,9 @@
     install -d -m 0700 "$snap"
     [ ! -e {{ ssh_hardening_dropin }} ] || cp -p {{ ssh_hardening_dropin }} "$snap/sshd-dropin"
     tar -C / -cpf "$snap/ufw.tar" etc/ufw etc/default/ufw
-    [ ! -e {{ ufw_applied_ports_file }} ] || cp -p {{ ufw_applied_ports_file }} "$snap/public-ports"
-    [ ! -e {{ ufw_applied_tailnet_ports_file }} ] || cp -p {{ ufw_applied_tailnet_ports_file }} "$snap/tailnet-ports"
+    for list in {{ ufw_applied_files | join(' ') }}; do
+      [ ! -e "$list" ] || cp -p "$list" "$snap/${list##*/}"
+    done
     touch "$snap/complete"
   args:
     executable: /bin/bash

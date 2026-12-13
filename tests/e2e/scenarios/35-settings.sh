@@ -18,6 +18,27 @@ has_ok() { # <description>: verify printed an OK line with this description, in 
   grep -qF "OK    $1" <<<"$out" || { echo "$out"; fail "verify has no OK line: $1"; }
 }
 no_fail() { ! grep -qE '(^|[^A-Za-z])FAIL( |$)' <<<"$out" || { echo "$out"; fail "a verify check failed"; }; }
+# <variable> <setting ...>: a first run with these settings is refused, the message names the variable,
+# and the server was not contacted.
+refused_untouched() {
+  local variable="$1"
+  shift
+  e2e_write_inventory "$@"
+  first_run
+  refused "$*" "$variable"
+  assert_public_ssh_password_works
+  e2e_target getent passwd deploy >/dev/null && fail "$*: the admin user exists, the server was touched"
+  return 0
+}
+# The five rules a Swarm peer gets, read from the kernel: <peer> <interface>.
+assert_swarm_rules() {
+  local kernel match
+  kernel="$(e2e_target iptables -S ufw-user-input)"
+  for match in '-p tcp -m tcp --dport 2377' '-p tcp -m tcp --dport 7946' '-p udp -m udp --dport 7946' '-p udp -m udp --dport 4789' '-p esp'; do
+    grep -qxF -- "-A ufw-user-input -s $1/32 -i $2 $match -j ACCEPT" <<<"$kernel" ||
+      { echo "$kernel"; fail "the kernel has no rule for '$match' from $1 on $2"; }
+  done
+}
 
 e2e_up
 admin_key="$(e2e_keypair admin)"
@@ -29,11 +50,15 @@ for bad in "os_baseline_timezone=Lisbon time" "os_baseline_auto_reboot_time=25:0
   'os_baseline_auto_update_origins=["origin=X\"; Evil \"1"]' crowdsec_telegram_enabled=true \
   'public_ports=["443/tcp from 10.0.0.5/24"]' 'public_ports=["443/tcp from 10.0.0.256"]' 'public_ports=["443/tcp from 2001:db8::/32"]' \
   'tailnet_ports=["9100"]' 'tailnet_ports=["9100/tcp from 10.0.0.5/24"]'; do
-  e2e_write_inventory "$bad"
-  first_run
-  refused "$bad" "${bad%%=*}"
-  assert_public_ssh_password_works
-  e2e_target getent passwd deploy >/dev/null && fail "$bad: the admin user exists, the server was touched"
+  refused_untouched "${bad%%=*}" "$bad"
+done
+# Swarm peers without their interface, on the tailnet's interface, on a name that is no interface name,
+# and peers that are not a list of single IPv4 addresses.
+refused_untouched swarm_interface "swarm_peers=[\"$ELSEWHERE\"]"
+refused_untouched swarm_interface swarm_interface=tailscale0 "swarm_peers=[\"$ELSEWHERE\"]"
+refused_untouched swarm_interface "swarm_interface=eth0 eth1" "swarm_peers=[\"$ELSEWHERE\"]"
+for bad in "swarm_peers=$ELSEWHERE" 'swarm_peers=["172.31.250.0/24"]' 'swarm_peers=["172.31.250.256"]'; do
+  refused_untouched swarm_peers swarm_interface=eth0 "$bad"
 done
 printf 'crowdsec_telegram_bot_token:\ncrowdsec_telegram_chat_id: "-1001234567890"\n' >"$E2E_WORK/secrets.yml"
 e2e_write_inventory crowdsec_telegram_enabled=true
@@ -42,16 +67,17 @@ refused "a Telegram token left blank" "crowdsec_telegram_bot_token"
 assert_public_ssh_password_works
 e2e_target getent passwd deploy >/dev/null && fail "a Telegram token left blank: the admin user exists, the server was touched"
 rm -f "$E2E_WORK/secrets.yml"
-pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, update origins that are not patterns, an alert channel without its secrets, a Telegram token left blank, sources and tailnet_ports entries that are not valid"
+pass "refused before the server is contacted: a timezone that is not a name, a reboot time that is not a time, update origins that are not patterns, an alert channel without its secrets, a Telegram token left blank, sources and tailnet_ports entries that are not valid, Swarm peers without a usable interface, Swarm peers that are not single addresses"
 
 # 2. everything set
 # Three public ports (one to the control machine's public address, one to another address, one to
 # everyone) and two tailnet ports (one to the whole tailnet, one to another tailnet address).
 # 03:15 and the Docker origin are not the defaults (04:30; Tailscale and CrowdSec).
+# The control machine is also the one Swarm peer, on eth0, the interface its packets arrive on.
 SET=(os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_time=03:15 'os_baseline_auto_update_origins=["origin=Tailscale", "origin=Docker"]')
 e2e_write_inventory "${SET[@]}" "public_ports=[\"443/tcp from $CLIENT_PUBLIC_IP\", \"8081/tcp from $ELSEWHERE/32\", \"8082/tcp\"]" \
-  'tailnet_ports=["9100/tcp", "9101/tcp from 100.64.0.99"]'
-for port in 443 8081 8082 9100 9101; do e2e_target_listen "$port"; done
+  'tailnet_ports=["9100/tcp", "9101/tcp from 100.64.0.99"]' swarm_interface=eth0 "swarm_peers=[\"$CLIENT_PUBLIC_IP\"]"
+for port in 443 8081 8082 9100 9101 2377; do e2e_target_listen "$port"; done
 first_run
 succeeded "settings set"
 no_fail
@@ -75,7 +101,10 @@ assert_public_port_open 8082
 assert_tailnet_port_open 9100
 assert_tailnet_port_closed 9101
 assert_public_port_closed 9100
-pass "settings set: the timezone is Europe/Lisbon, unattended-upgrades reboots at 03:15 and installs from the origins set, no warning; 443 open to its source, 8081 closed to another, 8082 open; tailnet 9100 open (public closed), 9101 closed to another address"
+has_ok "the firewall admits Swarm traffic on eth0 from exactly [$CLIENT_PUBLIC_IP]"
+assert_swarm_rules "$CLIENT_PUBLIC_IP" eth0
+assert_public_port_open 2377
+pass "settings set: the timezone is Europe/Lisbon, unattended-upgrades reboots at 03:15 and installs from the origins set, no warning; 443 open to its source, 8081 closed to another, 8082 open; tailnet 9100 open (public closed), 9101 closed to another address; the Swarm peer has its five rules on eth0 and reaches 2377"
 
 # 3. a second run changes nothing; a pending reboot is reported and fails nothing
 e2e_target sh -c 'touch /var/run/reboot-required && printf "linux-image-e2e
@@ -91,8 +120,10 @@ grep -qF 'WARN  a reboot is pending (libc6 linux-image-e2e); unattended-upgrades
 pass "second run: changed=0, the pending reboot is reported as a warning"
 
 # 4. the sources change: the rules of the old ones go. The same run switches the automatic reboot and
-# the extra update origins off (empty values), with the reboot of case 3 still pending.
-e2e_write_inventory os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_time= 'os_baseline_auto_update_origins=[]' "public_ports=[\"443/tcp from $ELSEWHERE\"]"
+# the extra update origins off (empty values), with the reboot of case 3 still pending. The Swarm peer
+# becomes another address.
+e2e_write_inventory os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_time= 'os_baseline_auto_update_origins=[]' "public_ports=[\"443/tcp from $ELSEWHERE\"]" \
+  swarm_interface=eth0 "swarm_peers=[\"$ELSEWHERE\"]"
 harden target
 succeeded "sources changed"
 no_fail
@@ -112,9 +143,23 @@ assert_public_port_closed 443
 assert_public_port_closed 8082
 assert_tailnet_port_closed 9100
 assert_tailnet_port_closed 9101
+has_ok "the firewall admits Swarm traffic on eth0 from exactly [$ELSEWHERE]"
+assert_swarm_rules "$ELSEWHERE" eth0
+assert_public_port_closed 2377
 assert_public_ssh_closed
 assert_tailnet_ssh_works deploy "$admin_key"
-pass "sources changed: 443 is closed to the old source, the removed public and tailnet ports are closed; no automatic reboot and no extra update origin with empty values"
+pass "sources changed: 443 is closed to the old source, the removed public and tailnet ports are closed, 2377 is closed to the old Swarm peer and the new one has its rules; no automatic reboot and no extra update origin with empty values"
+
+# 4a. an interface the server does not have: refused before the rollback timer is armed, the firewall as it was
+rules_before="$(e2e_target ufw status)"
+e2e_write_inventory os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_time= 'os_baseline_auto_update_origins=[]' "public_ports=[\"443/tcp from $ELSEWHERE\"]" \
+  swarm_interface=nosuch0 "swarm_peers=[\"$ELSEWHERE\"]"
+harden target
+refused "a Swarm interface the server does not have" "nosuch0 is not a network interface of this server"
+[ "$(e2e_target systemctl is-active harden-linux-rollback.timer 2>/dev/null || true)" != active ] ||
+  fail "a Swarm interface the server does not have armed the rollback timer"
+[ "$(e2e_target ufw status)" = "$rules_before" ] || fail "the refused run changed the firewall"
+pass "a Swarm interface the server does not have: refused before the rollback timer is armed, the firewall unchanged"
 
 # 4b. the daily check without CrowdSec, on the confirmed server of cases 2 to 4
 VAULT_PASSWORD="vault-pw-$$"
@@ -125,6 +170,10 @@ e2e_write_inventory os_baseline_timezone=Europe/Lisbon os_baseline_auto_reboot_t
 HARDEN_VAULT_PASSWORD="$VAULT_PASSWORD" harden target
 succeeded "daily check without CrowdSec"
 has_ok "the daily check is scheduled (telegram)"
+# The Swarm settings are gone from the inventory, the interface with them: the rules go all the same.
+rules="$(e2e_target ufw status)"
+! grep -qF 'harden-linux-swarm' <<<"$rules" || { echo "$rules"; fail "a Swarm rule is left after swarm_peers was removed"; }
+! grep -qF 'admits Swarm traffic' <<<"$out" || { echo "$out"; fail "verify still checks Swarm rules with no peer set"; }
 e2e_target systemctl is-enabled --quiet harden-linux-verify-alert.timer || fail "the timer of the daily check is not enabled"
 e2e_target test ! -e /etc/crowdsec || fail "CrowdSec is installed although crowdsec_enabled is false"
 e2e_target touch /var/run/reboot-required
@@ -137,7 +186,7 @@ grep -qF 'WARN  a reboot is pending; nothing reboots the server by itself' <<<"$
 grep -qF "$FAKE_TOKEN" <<<"$out" && { fail "the Telegram token appears in the launcher output"; }
 e2e_target rm -f /var/run/reboot-required
 rm -f "$E2E_WORK/secrets.yml"
-pass "daily check without CrowdSec: scheduled (telegram), CrowdSec absent, posts a pending reboot, token never printed"
+pass "daily check without CrowdSec: scheduled (telegram), CrowdSec absent, posts a pending reboot, token never printed; no Swarm rule is left once swarm_peers is removed"
 
 # 5. admin_passwordless_sudo: false. sudo asks deploy for its password, the console password: a first
 # run uses the one it was given, a later run needs HARDEN_SUDO_PASSWORD (no terminal here).

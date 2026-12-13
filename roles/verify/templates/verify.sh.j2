@@ -20,22 +20,36 @@ sshd_uses() { sshd -T 2>/dev/null | grep -qx "$1"; }
 tailscale_running() {
   tailscale status --json | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("BackendState") == "Running" else 1)'
 }
-# Ports allowed by ufw on one side ("tailnet" or "public"), one entry per line.
+# Ports allowed by ufw on one side ("tailnet", "public" or "swarm"), one entry per line.
 #   tailnet: every ALLOW rule whose "To" ends in " on tailscale0", without that suffix, plus
 #     " from <source>" when the source is not Anywhere (so an old "Anywhere on tailscale0" rule
 #     prints as "Anywhere" and fails the check).
 #   public: every ALLOW rule not bound to tailscale0 that applies to Anywhere, and every rule of
 #     the playbook that names a source (a source-restricted rule someone else added is not public
 #     and is left out).
+#   swarm: every rule the playbook added for a Swarm peer, as "<what> from <source> on <interface>"
+#     (a rule someone else added on that interface is left out).
 # The " (v6)" twin of a rule counts once.
 allowed_ports() {
   ufw status | sed -e 's/ (v6)//g' | awk -v side="$1" '
     /ALLOW/ {
       managed = /# {{ managed_prefix }}-public *$/
+      for_swarm = /# {{ managed_prefix }}-swarm *$/
       sub(/ *#.*/, "")
       to = $0
       sub(/ +ALLOW.*/, "", to)
       gsub(/ +/, " ", to)
+      if (side == "swarm") {
+        if (!for_swarm) next
+        from = $NF
+        interface = to
+        sub(/.* on /, "", interface)
+        sub(/ on [^ ]+$/, "", to)
+        # ufw shows a rule for a protocol without ports as "Anywhere on <interface> ALLOW <source>/<protocol>".
+        if (to == "Anywhere") { to = from; sub(/.*\//, "", to); sub(/\/.*/, "", from) }
+        print to " from " from " on " interface
+        next
+      }
       on_tailnet = sub(/ on tailscale0$/, "", to)
       if (side == "tailnet") {
         if (on_tailnet) print ($NF == "Anywhere") ? to : to " from " $NF
@@ -65,6 +79,11 @@ check "Tailscale leaves the firewall to ufw" no_tailscale_rules
 echo "INFO  publicly allowed ports: [$(echo $(allowed_ports public))]"
 check "the publicly allowed ports are exactly [{{ firewall_public_allowed | join(' ') }}]" \
   ports_are_exactly public "{{ firewall_public_allowed | join(' ') }}"
+{% if firewall_swarm_allowed | length > 0 %}
+echo "INFO  rules for Swarm peers: [$(echo $(allowed_ports swarm))]"
+check "the firewall admits Swarm traffic on {{ swarm_interface }} from exactly [{{ swarm_peers | join(' ') }}]" \
+  ports_are_exactly swarm "{{ firewall_swarm_allowed | join(' ') }}"
+{% endif %}
 
 # --- ssh ------------------------------------------------------------------------------------------
 check "sshd configuration is valid" sshd -t

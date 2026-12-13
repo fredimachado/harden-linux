@@ -5,3 +5,11 @@ ufw_applied_ports_file: "{{ managed_state_dir }}/public-ports"
 # The rules (one per line, as in firewall_tailnet_allowed) the firewall allowed on tailscale0 on the
 # last run.
 ufw_applied_tailnet_ports_file: "{{ managed_state_dir }}/tailnet-ports"
+# The rules (one per line, as in firewall_swarm_allowed) the firewall allowed for swarm_peers on the
+# last run.
+ufw_applied_swarm_ports_file: "{{ managed_state_dir }}/swarm-ports"
+# The lists together. A rollback saves them and puts them back with /etc/ufw, under their file names.
+ufw_applied_files:
+  - "{{ ufw_applied_ports_file }}"
+  - "{{ ufw_applied_tailnet_ports_file }}"
+  - "{{ ufw_applied_swarm_ports_file }}"

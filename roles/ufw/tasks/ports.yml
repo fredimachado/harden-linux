@@ -1,6 +1,6 @@
 ---
-# Reconciles one side of the firewall ("tailnet" on tailscale0, or "public" with no interface).
-# Expects ufw_side: { name, interface, allowed, file }.
+# Reconciles one side of the firewall: "tailnet" on tailscale0, "public" with no interface, or "swarm",
+# whose entries name their interface. Expects ufw_side: { name, interface, allowed, file }.
 - name: "Look for the list of {{ ufw_side.name }} ports allowed on the last run"
   ansible.builtin.stat:
     path: "{{ ufw_side.file }}"
@@ -30,29 +30,34 @@
     group: root
     mode: "0644"
 
-# An entry is "port/proto" or "port/proto from source".
-# For the public side, direction and interface are omitted so ufw status shows public rules without an interface.
-- name: "Allow the declared {{ ufw_side.name }} ports"
-  community.general.ufw:
-    rule: allow
-    direction: "{{ 'in' if ufw_side.interface else omit }}"
-    interface: "{{ ufw_side.interface or omit }}"
-    port: "{{ item.split('/')[0] }}"
-    proto: "{{ item.split()[0].split('/')[1] }}"
-    from_ip: "{{ (item.split(' from ') + ['any'])[1] }}"
-    comment: "{{ managed_prefix }}-{{ ufw_side.name }}"
-  loop: "{{ ufw_side.allowed }}"
+# An entry is "<what>", "<what> from <source>" or "<what> from <source> on <interface>". <what> is
+# "port/proto", or a protocol that has no ports ("esp"). An entry that names no interface gets its
+# side's. For the public side that is none: direction and interface are omitted, so ufw status shows
+# public rules without an interface.
+- name: "Reconcile the {{ ufw_side.name }} rules"
+  vars:
+    ufw_rule_what: "{{ item.split()[0] }}"
+    ufw_rule_interface: "{{ (item.split(' on ') + [ufw_side.interface])[1] }}"
+    # Never read as a variable: it holds the arguments both tasks below give ufw for an entry.
+    ufw_rule: &ufw_rule
+      rule: allow
+      direction: "{{ 'in' if ufw_rule_interface else omit }}"
+      interface: "{{ ufw_rule_interface or omit }}"
+      port: "{{ ufw_rule_what.split('/')[0] if '/' in ufw_rule_what else omit }}"
+      proto: "{{ ufw_rule_what.split('/')[-1] }}"
+      from_ip: "{{ (item.split(' on ')[0].split(' from ') + ['any'])[1] }}"
+  block:
+    - name: "Allow the declared {{ ufw_side.name }} ports"
+      community.general.ufw:
+        <<: *ufw_rule
+        comment: "{{ managed_prefix }}-{{ ufw_side.name }}"
+      loop: "{{ ufw_side.allowed }}"
 
-- name: "Remove the {{ ufw_side.name }} rules that are no longer declared"
-  community.general.ufw:
-    rule: allow
-    direction: "{{ 'in' if ufw_side.interface else omit }}"
-    interface: "{{ ufw_side.interface or omit }}"
-    port: "{{ item.split('/')[0] }}"
-    proto: "{{ item.split()[0].split('/')[1] }}"
-    from_ip: "{{ (item.split(' from ') + ['any'])[1] }}"
-    delete: true
-  loop: "{{ ufw_stale_ports }}"
+    - name: "Remove the {{ ufw_side.name }} rules that are no longer declared"
+      community.general.ufw:
+        <<: *ufw_rule
+        delete: true
+      loop: "{{ ufw_stale_ports }}"
 
 - name: "Remember the {{ ufw_side.name }} ports"
   ansible.builtin.copy:
