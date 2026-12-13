@@ -1,0 +1,11 @@
+---
+# A precondition of the lockdown, checked before the rollback timer is armed. Rules on an interface the
+# server does not have match nothing, and the Swarm would lose its other servers without a word.
+- name: Check the interface of the Swarm peers
+  ansible.builtin.assert:
+    that: swarm_interface in ansible_facts.interfaces
+    fail_msg: >-
+      {{ inventory_hostname }}: swarm_interface {{ swarm_interface }} is not a network interface of this server.
+      It has: {{ ansible_facts.interfaces | sort | join(', ') }}.
+    quiet: true
+  when: swarm_peers | length > 0

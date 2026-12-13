@@ -88,6 +88,10 @@
       ansible.builtin.import_role:
         name: verify
         tasks_from: break_glass
+    - name: Check the interface of the Swarm peers
+      ansible.builtin.import_role:
+        name: ufw
+        tasks_from: swarm_interface
     - name: Set the admin's sudo rule (admin_passwordless_sudo)
       ansible.builtin.import_role:
         name: admin_user

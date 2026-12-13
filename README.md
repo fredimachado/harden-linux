@@ -14,7 +14,7 @@ The server has two doors. The public door is SSH on the server's public address,
 4. **Stage 2, lockdown over the tailnet.** Re-checks the key expiry and the break-glass password. Then upgrades packages, before the timer is armed, because the upgrade can outlast the rollback window and locks nothing. Then arms a rollback timer (15 minutes by default; later runs on a confirmed server arm it too), hardens SSH (keys only, no root, admin only) and sets the firewall: deny incoming by default, allow SSH and `tailnet_ports` on `tailscale0`, allow `public_ports`. Tailscale's own firewall rules are off, so ufw alone decides what gets in. Optional hardening follows.
 5. **Stage 3, verify and confirm.** Runs checks on the server, then checks from your machine that public SSH no longer answers and that the tailnet login still works. If everything passes, the rollback timer is cancelled and a `lockdown-confirmed` marker is written. If the run stops before that, the timer rolls the server back: to the stage 1 state on a server that was never confirmed, to the last confirmed lockdown on one that was.
 
-At the end, SSH accepts keys only, over the tailnet. Tailnet traffic to the host reaches SSH, the ports in `tailnet_ports`, and any port that `public_ports` opens to everyone. Public traffic reaches only the ports in `public_ports` (and `41641/udp` when `tailscale_direct_connections` is on). The admin account has passwordless sudo (or, with `admin_passwordless_sudo: false`, sudo that asks for its password) and, if you set one, a console password for break-glass.
+At the end, SSH accepts keys only, over the tailnet. Tailnet traffic to the host reaches SSH, the ports in `tailnet_ports`, and any port that `public_ports` opens to everyone. Public traffic reaches only the ports in `public_ports` (and `41641/udp` when `tailscale_direct_connections` is on). A server listed in `swarm_peers` reaches the Docker Swarm ports on `swarm_interface`. The admin account has passwordless sudo (or, with `admin_passwordless_sudo: false`, sudo that asks for its password) and, if you set one, a console password for break-glass.
 
 ## Requirements
 
@@ -233,6 +233,8 @@ Set these in the host entry of `inventory/hosts.yml`. Any variable in `group_var
 | `admin_ssh_public_key` | none, required | The full public key line of the admin key. |
 | `public_ports` | `[]` | Ports open to the public internet after the lockdown, for example `["80/tcp", "443/tcp"]`. Empty means nothing is public. An entry can be open to one source only, see [Ports open to some sources only](#ports-open-to-some-sources-only). |
 | `tailnet_ports` | `[]` | Host ports open on `tailscale0` besides SSH (`22/tcp`, always allowed), for example `["9100/tcp", "9101/tcp from 100.64.0.99"]`. Empty opens only SSH on `tailscale0`. Uses the same form as `public_ports`, see [Ports open to some sources only](#ports-open-to-some-sources-only). A port that `public_ports` opens to everyone is reachable over the tailnet as well; an entry of `public_ports` that names a source stays open to that source only. Ports that Docker containers publish are not covered by `tailnet_ports` and stay reachable from the whole tailnet. |
+| `swarm_peers` | `[]` | Private addresses of the other servers of this server's Docker Swarm, for example `["10.0.0.3"]`. Each one may reach the Swarm ports and ESP on `swarm_interface`. Empty opens nothing. See [Docker Swarm between servers](#docker-swarm-between-servers). |
+| `swarm_interface` | `""` | This server's interface on the private network the Swarm runs on, for example `eth1`. Required when `swarm_peers` is set. |
 | `tailscale_direct_connections` | `false` | Also allow `41641/udp` from anywhere, so a peer can open a direct path to the server. With `false` nothing is open for Tailscale. A direct path still forms when the server's own outgoing packets open it, and Tailscale's relays carry the traffic when it does not. |
 | `tailscale_allow_key_expiry` | `false` | Accept a node key that expires. See [Tailscale auth key](#tailscale-auth-key). |
 | `tailscale_login_server` | `""` | Headscale control server URL. Empty means Tailscale's service. |
@@ -262,6 +264,24 @@ An entry of `public_ports` or `tailnet_ports` can end in `from` and a source. Th
 - For several sources, write one entry for each.
 - The usual case is a web server behind a proxy or CDN. List the provider's published ranges, and the server answers on that port only when the request comes through the provider. Cloudflare publishes its ranges at `https://www.cloudflare.com/ips-v4`.
 - The playbook does not fetch or refresh such a list. When the provider changes its ranges, edit `public_ports` (or `tailnet_ports`) and run again.
+
+### Docker Swarm between servers
+
+The servers of a Docker Swarm talk to each other directly, usually over a private network that the provider gives them. That traffic arrives on neither `tailscale0` nor a public port, so the firewall drops it until you name the other servers.
+
+```yaml
+      swarm_interface: eth1
+      swarm_peers:
+        - "10.0.0.3"
+```
+
+- `swarm_interface` is this server's interface on the private network. `ip -br addr` on the server lists the interfaces with their addresses.
+- `swarm_peers` holds the private addresses of the other servers of the Swarm, one IPv4 address each. Every server of the Swarm needs the setting, with the others as its peers.
+- Each peer may reach, on that interface only, `2377/tcp` (cluster management), `7946/tcp` and `7946/udp` (node discovery), `4789/udp` (the overlay network) and ESP. ESP is the IPsec protocol that carries an overlay network created with `--opt encrypted`.
+- The firewall lets this traffic in. It does not encrypt it. Swarm encrypts its own management traffic. Container traffic between servers is encrypted only on an overlay network created with `--opt encrypted`. A provider's private network keeps other customers out, which is not the same as encryption.
+- The rules are reconciled like the port lists. A peer you remove loses its rules on the next run, also when `swarm_interface` changed or is gone. `verify` checks the rules, and the list is kept in `/var/lib/harden-linux/swarm-ports`.
+- A name that is not an interface of the server stops the run before the rollback timer is armed. `tailscale0` is refused: for ports on the tailnet use `tailnet_ports`.
+- Rules for these ports that someone added by hand stay. The playbook removes only rules it added. Delete the old ones yourself once `swarm_peers` covers them. One exception: a hand-made rule with the same interface, source and port as one of the playbook's is that rule. The run puts its own comment on it and manages it from then on.
 
 ### Optional hardening
 
@@ -426,8 +446,8 @@ Do not start a run close to the automatic reboot time. The rollback timer does n
 ## Re-running and changing things
 
 - Running the launcher again is idempotent: it converges on the same state. The test harness checks that a second run changes nothing.
-- A later run is protected by the rollback timer like the first one. If you change `public_ports`, `tailnet_ports` or the SSH drop-in and the run does not confirm, the server returns to the lockdown it had before the run. See [The rollback timer](#the-rollback-timer).
-- Changing `public_ports` or `tailnet_ports` and running again reconciles the firewall. Ports that are added are opened, and ports that are no longer listed are closed. The lists are kept in `/var/lib/harden-linux/public-ports` and `/var/lib/harden-linux/tailnet-ports`.
+- A later run is protected by the rollback timer like the first one. If you change `public_ports`, `tailnet_ports`, `swarm_peers` or the SSH drop-in and the run does not confirm, the server returns to the lockdown it had before the run. See [The rollback timer](#the-rollback-timer).
+- Changing `public_ports`, `tailnet_ports` or `swarm_peers` and running again reconciles the firewall. Ports that are added are opened, and ports that are no longer listed are closed. The lists are kept in `/var/lib/harden-linux/public-ports`, `/var/lib/harden-linux/tailnet-ports` and `/var/lib/harden-linux/swarm-ports`.
 - Previously the firewall admitted everything arriving on `tailscale0`. Now it admits only SSH (`22/tcp`) and `tailnet_ports`. On a server hardened before this change, list any host service you reach over the tailnet in `tailnet_ports` before the next run, or it stops answering. SSH stays open during the migration. Ports that Docker containers publish are not covered by `tailnet_ports` and stay reachable from the whole tailnet.
 - Turning a role off, for example `auditd_enabled: false`, skips it on later runs. It does not uninstall or stop it, and `verify` no longer checks it.
 - fail2ban and CrowdSec used to be on by default. A server hardened then still runs both, and later runs leave them alone. To keep them, set `fail2ban_enabled: true` and `crowdsec_enabled: true` for the host. To remove them, run `sudo apt purge fail2ban crowdsec crowdsec-firewall-bouncer-iptables` on the server.

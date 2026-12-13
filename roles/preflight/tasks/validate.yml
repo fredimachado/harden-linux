@@ -81,6 +81,42 @@
     quiet: true
   loop: "{{ (['public_ports'] | product(public_ports) | list) + (['tailnet_ports'] | product(tailnet_ports) | list) }}"
 
+- name: Check swarm_peers
+  ansible.builtin.assert:
+    that:
+      - swarm_peers is sequence
+      - swarm_peers is not string
+      - swarm_peers is not mapping
+    fail_msg: "{{ inventory_hostname }}: swarm_peers must be a list of the other Swarm servers' addresses such as [\"10.0.0.3\"]."
+    quiet: true
+
+# Single addresses only: a peer is one server, and verify compares what ufw shows with what is written here.
+- name: Check each entry of swarm_peers
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match('^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+      - (item.split('.') | map('int') | max) <= 255
+    fail_msg: >-
+      {{ inventory_hostname }}: swarm_peers entry '{{ item }}' is not one IPv4 address such as "10.0.0.3"
+      (no network, no prefix, no IPv6).
+    quiet: true
+  loop: "{{ swarm_peers }}"
+
+# tailscale0 has its own list, and verify checks that nothing else is allowed on it.
+- name: Check swarm_interface
+  ansible.builtin.assert:
+    that:
+      - swarm_interface is string
+      - swarm_interface is match('^[A-Za-z0-9_.-]{1,15}$')
+      - swarm_interface != 'tailscale0'
+    fail_msg: >-
+      {{ inventory_hostname }}: swarm_peers is set, so swarm_interface must name this server's interface on the
+      Swarm's private network, such as "eth1" (`ip -br addr` on the server lists them). It is
+      '{{ swarm_interface }}'. tailscale0 is not accepted: for ports on the tailnet use tailnet_ports.
+    quiet: true
+  when: swarm_peers | length > 0
+
 # Each entry is written between quotes into an apt configuration file, and a file apt cannot parse
 # stops every apt command on the server.
 - name: Check os_baseline_auto_update_origins

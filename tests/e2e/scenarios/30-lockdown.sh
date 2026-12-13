@@ -12,6 +12,9 @@ DROPIN=/etc/ssh/sshd_config.d/00-harden-linux-hardening.conf
 CLOUD_INIT=/etc/ssh/sshd_config.d/50-cloud-init.conf
 SNAP=$STATE/rollback-snapshot
 BG_NAME=harden-e2e-bg
+# The Swarm peer of the confirmed lockdown that the rollback cases of 3c and 3d go back to. No server
+# has either address: these cases look at the rules and at the list of them, not at traffic.
+SWARM_CONFIRMED=(swarm_interface=eth0 'swarm_peers=["172.31.250.98"]')
 
 # Secrets of a first run come from the environment, as for a user.
 export HARDEN_SSH_PASSWORD="$E2E_ROOT_PASSWORD"
@@ -233,7 +236,7 @@ pass "sshd running behind its files: the run restarts it, root/password refused 
 
 # 3c. a later run that is not confirmed is rolled back to the CONFIRMED lockdown, not opened to the
 # stage 1 state. The snapshot the run took when it armed the timer is what comes back.
-e2e_write_inventory 'public_ports=["443/tcp"]'
+e2e_write_inventory 'public_ports=["443/tcp"]' "${SWARM_CONFIRMED[@]}"
 harden target
 succeeded "confirmed server, 443 only"
 assert_public_port_open 443
@@ -242,7 +245,10 @@ assert_tailnet_port_closed 9100
 ufw_before="$(ufw_rules)"
 files_before="$(ufw_files)"
 dropin_before="$(e2e_target sha256sum "$DROPIN")"
-e2e_write_inventory 'public_ports=["443/tcp","8080/tcp"]' 'tailnet_ports=["9100/tcp"]' ssh_allow_tcp_forwarding=true rollback_timer_delay=120s
+swarm_before="$(e2e_target cat "$STATE/swarm-ports")"
+grep -qxF 'esp from 172.31.250.98 on eth0' <<<"$swarm_before" || fail "swarm-ports does not list the confirmed peer: $swarm_before"
+e2e_write_inventory 'public_ports=["443/tcp","8080/tcp"]' 'tailnet_ports=["9100/tcp"]' swarm_interface=eth0 'swarm_peers=["172.31.250.99"]' \
+  ssh_allow_tcp_forwarding=true rollback_timer_delay=120s
 harden target -- --skip-tags stage3
 succeeded "later run, not confirmed"
 assert_not_rolled_back "looking at the changed state"
@@ -280,10 +286,11 @@ on_target ! -e "$SNAP" || fail "the snapshot is still there after the rollback"
 [ "$(e2e_target sha256sum "$DROPIN")" = "$dropin_before" ] || fail "the sshd drop-in is not the confirmed one"
 [ "$(e2e_target cat "$STATE/public-ports")" = "443/tcp" ] || fail "public-ports is not the confirmed one"
 [ "$(e2e_target cat "$STATE/tailnet-ports")" = "22/tcp" ] || fail "tailnet-ports is not the confirmed one"
-pass "later run not confirmed: rolled back to the confirmed lockdown (8080 closed, 443 open, tailnet 9100 closed, 22 closed, forwarding off, still confirmed)"
+[ "$(e2e_target cat "$STATE/swarm-ports")" = "$swarm_before" ] || fail "swarm-ports is not the confirmed one"
+pass "later run not confirmed: rolled back to the confirmed lockdown (8080 closed, 443 open, tailnet 9100 closed, 22 closed, forwarding off, the confirmed Swarm peer, still confirmed)"
 
 # 3d. the run after that rollback
-e2e_write_inventory 'public_ports=["443/tcp"]'
+e2e_write_inventory 'public_ports=["443/tcp"]' "${SWARM_CONFIRMED[@]}"
 harden target
 succeeded "run after the rollback of a confirmed server"
 on_target ! -e "$STATE/rolled-back" || fail "stale rolled-back marker"
@@ -340,10 +347,10 @@ harden target
 succeeded "run after the double rollback"
 
 # 3g. the rollback cannot unpack the saved /etc/ufw (the snapshot's ufw.tar is no archive any more), so
-# the rules of the unconfirmed run stay in force. The two lists must then stay as that run wrote them:
+# the rules of the unconfirmed run stay in force. The lists must then stay as that run wrote them:
 # they tell the next run which rules to remove. Put back from the snapshot, they would no longer name
 # the ports that are still open, and nothing would close them.
-e2e_write_inventory 'public_ports=["8080/tcp"]' 'tailnet_ports=["9100/tcp"]' rollback_timer_delay=120s
+e2e_write_inventory 'public_ports=["8080/tcp"]' 'tailnet_ports=["9100/tcp"]' swarm_interface=eth0 'swarm_peers=["172.31.250.99"]' rollback_timer_delay=120s
 harden target -- --skip-tags stage3
 succeeded "unconfirmed run whose snapshot is then broken"
 assert_not_rolled_back "breaking the snapshot"
@@ -359,15 +366,18 @@ listed="$(e2e_target cat "$STATE/public-ports" | tr '\n' ' ')"
 [ "$listed" = "8080/tcp " ] || fail "public-ports does not list the port the rules still open: '$listed'"
 listed="$(e2e_target cat "$STATE/tailnet-ports" | tr '\n' ' ')"
 [ "$listed" = "22/tcp 9100/tcp " ] || fail "tailnet-ports does not list the port the rules still open: '$listed'"
+listed="$(e2e_target cat "$STATE/swarm-ports")"
+grep -qxF 'esp from 172.31.250.99 on eth0' <<<"$listed" || fail "swarm-ports does not list the peer the rules still admit: '$listed'"
 on_target ! -e "$SNAP" || fail "the snapshot is still there after the rollback"
 e2e_write_inventory 'public_ports=[]'
 harden target
 succeeded "run after a rollback that could not restore /etc/ufw"
 assert_public_port_closed 8080
 assert_tailnet_port_closed 9100
+! grep -qF '172.31.250.99' <<<"$(ufw_rules)" || { ufw_rules; fail "the rules of the Swarm peer are still there"; }
 on_target ! -e "$STATE/rolled-back" || fail "stale rolled-back marker"
 assert_locked
-pass "rollback that cannot unpack the saved /etc/ufw: public-ports and tailnet-ports still list what the rules open, and the next run closes 8080 and tailnet 9100"
+pass "rollback that cannot unpack the saved /etc/ufw: public-ports, tailnet-ports and swarm-ports still list what the rules open, and the next run closes 8080 and tailnet 9100 and removes the Swarm peer's rules"
 
 # 4. never confirmed: the timer puts the stage 1 state back, and a later run locks again
 e2e_write_inventory rollback_timer_delay=60s # stage 2 itself takes ~25 s after arming; the checks below need the rest

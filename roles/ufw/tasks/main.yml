@@ -1,6 +1,7 @@
 ---
 # The firewall: allow SSH and the declared tailnet ports on tailscale0, allow only the declared
-# public ports, default deny incoming, and no rules of Tailscale's own beside ufw's.
+# public ports, allow the Swarm peers on their interface, default deny incoming, and no rules of
+# Tailscale's own beside ufw's.
 # Never `ufw reset`: the rules are reconciled, so the firewall is never briefly open or shut.
 - name: Install ufw
   ansible.builtin.apt:
@@ -21,6 +22,7 @@
   loop:
     - { name: tailnet, interface: tailscale0, allowed: "{{ firewall_tailnet_allowed }}", file: "{{ ufw_applied_tailnet_ports_file }}" }
     - { name: public, interface: "", allowed: "{{ firewall_public_allowed }}", file: "{{ ufw_applied_ports_file }}" }
+    - { name: swarm, interface: "", allowed: "{{ firewall_swarm_allowed }}", file: "{{ ufw_applied_swarm_ports_file }}" }
   loop_control:
     loop_var: ufw_side
     label: "{{ ufw_side.name }}"
